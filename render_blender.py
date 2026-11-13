@@ -230,6 +230,51 @@ def link(obj, grp):
 # wood (and any flat piece): extrude the exact outline
 # ----------------------------------------------------------------------------
 def slab(p, face_mat, edge_mat, grp=None, name=None):
+    if p.get("tris"):
+        me = slab_mesh(p)
+    else:
+        me = slab_curve(p)
+    me.materials.append(face_mat)
+    me.materials.append(edge_mat)
+    for poly in me.polygons:
+        poly.material_index = 0 if abs(poly.normal.z) > 0.9 else 1
+    ob = bpy.data.objects.new(name or p["name"], me)
+    ob.matrix_world = frame(p["name"])
+    link(ob, grp or p["name"])
+    return ob
+
+
+def slab_mesh(p):
+    """Extrude the outline using the triangulation exported by enclosure.py."""
+    bm = bmesh.new()
+    z0, z1 = p["w0"] * S, (p["w0"] + p["thk"]) * S
+    flat = [xy for r in p["rings"] for xy in r]
+    lo = [bm.verts.new((x * S, y * S, z0)) for x, y in flat]
+    hi = [bm.verts.new((x * S, y * S, z1)) for x, y in flat]
+    for a, b, c in p["tris"]:
+        (ax, ay), (bx, by), (cx, cy) = flat[a], flat[b], flat[c]
+        if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:
+            b, c = c, b
+        bm.faces.new((hi[a], hi[b], hi[c]))
+        bm.faces.new((lo[a], lo[c], lo[b]))
+    k = 0
+    for r in p["rings"]:
+        n = len(r)
+        for i in range(n):
+            a, b = k + i, k + (i + 1) % n
+            try:
+                bm.faces.new((lo[a], lo[b], hi[b], hi[a]))
+            except ValueError:
+                pass
+        k += n
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(f"me_{p['name']}")
+    bm.to_mesh(me)
+    bm.free()
+    return me
+
+
+def slab_curve(p):
     cu = bpy.data.curves.new(f"cu_{p['name']}", "CURVE")
     cu.dimensions = "2D"
     cu.fill_mode = "BOTH"
@@ -248,14 +293,7 @@ def slab(p, face_mat, edge_mat, grp=None, name=None):
     bpy.data.curves.remove(cu)
     dz = (p["w0"] + p["thk"] / 2) * S
     me.transform(Matrix.Translation((0, 0, dz)))
-    me.materials.append(face_mat)
-    me.materials.append(edge_mat)
-    for poly in me.polygons:
-        poly.material_index = 0 if abs(poly.normal.z) > 0.9 else 1
-    ob = bpy.data.objects.new(name or p["name"], me)
-    ob.matrix_world = frame(p["name"])
-    link(ob, grp or p["name"])
-    return ob
+    return me
 
 
 # ----------------------------------------------------------------------------
@@ -548,7 +586,7 @@ def board():
 
 
 # ----------------------------------------------------------------------------
-# back panel: 80 mm fan behind the grille, screws, I/O plate, DC jack + cord
+# back panel: 80 mm fan behind the grille, screws, RJ45 screws, DC jack + cord
 # ----------------------------------------------------------------------------
 def fan_and_back():
     fd = DR["fan"]

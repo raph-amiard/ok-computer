@@ -22,6 +22,7 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
@@ -50,14 +51,12 @@ P = dict(
     # --- overall shape (side profile) ---
     W=None,                # outside width; None = keyboard width + kb_side_clr + 2 sides (snug)
     front_h=50.0,          # front panel height
-    deck_len=170.0,        # sloped keyboard deck length
+    deck_len=160.0,       # sloped keyboard deck length
     deck_slope=6.0,        # deck angle (deg, rising towards the back)
-    face_len=200.0,        # screen face length
+    face_len=182.0,       # screen face length
     face_tilt=12.0,        # screen tilt back from vertical (deg)
-    top_len=100.0,         # top (roof) length
+    top_len=90.0,        # top (roof) length, from the face to the back panel (sets the depth)
     top_slope=3.0,         # roof slope down towards the back (deg)
-    back_slope_len=45.0,   # chamfer between roof and back
-    back_slope_angle=45.0, # chamfer angle (deg below horizontal)
 
     # --- keyboard: The G-Lab Keyz Hydrogen (measured) ---
     # The keyboard sits directly between the two side panels: the case is
@@ -80,7 +79,8 @@ P = dict(
     act_dx=0.0, act_dy=0.0,      # active area offset from module centre (+x right, +y up)
     win_margin=1.0,              # window bigger than active area by this, per side
     scr_clr=0.5,                 # gap around screen in its pocket
-    frame_border=12.0,           # width of the pocket frames around the screen
+    frame_border=12.0,           # width of the pocket frames above and below the screen
+    frame_side=6.0,              # ... and left / right of it (narrow: leaves room for the speakers)
     retainer_lip=8.0,            # how far the retainer overlaps the screen back
     scr_offset=0.0,              # move screen up (+) / down (-) on the face
 
@@ -96,16 +96,35 @@ P = dict(
     sbc_holes=[(3.5, 3.5), (79.5, 3.5), (3.5, 54.5), (79.5, 54.5)],
     sbc_hole_d=3.2,              # M3
     sbc_x_offset=50.0,           # board centre right of case centre
-    sbc_back_gap=14.0,           # gap between board and back panel (port plugs)
+    sbc_back_gap=45.0,           # gap between board and back panel (room for the plugs + cable bends)
     standoff_h=6.0,              # standoff height between tray and PCB
     tray_margin=12.0,
 
-    # --- back panel I/O ---
-    io_hatch_w=100.0, io_hatch_h=36.0,  # opening in the back panel
-    io_border=12.0,                     # I/O plate overlap around the hatch
-    io_cut_w=89.0, io_cut_h=26.0,       # default opening in the swappable I/O plate
-    dc_jack_d=11.0,                     # panel-mount DC jack hole (0 = none)
-    power_btn_d=0.0,                    # panel-mount power button hole (0 = none)
+    # --- panel jacks (none of the board's ports reach the outside: panel-mount extensions) ---
+    # Positions: "u" = distance from the inside of the LEFT side wall (as seen from the front),
+    # "z" = centre height above the bottom of the case. Sizes marked MEASURE are guesses
+    # until the parts arrive.
+    # back panel
+    dc_jack_d=8.0, dc_u=40.0, dc_z=30.0,           # Gotronic SC215: 8 mm hole
+    dc_body=(12.0, 16.0),                          # body behind the panel: diameter, depth
+    rj45_cut=(16.5, 14.0), rj45_screws=27.0,       # RJ45 extension: opening (w, h), screw spacing (MEASURE)
+    rj45_u=140.0, rj45_z=26.0, rj45_body=(20.0, 18.0, 32.0),   # body w, h, depth incl. cable (MEASURE)
+    # front panel
+    usb_cut=(15.0, 16.5), usb_screws=30.0,         # dual stacked USB: opening (w, h), screw spacing (MEASURE)
+    usb_u=105.0, usb_z=16.0, usb_body=(17.0, 17.0, 35.0),
+    hp_hole_d=10.0,               # headphone hole: wide enough for the plug body to enter the 6 mm wood
+    hp_u=200.0,
+    power_btn_d=5.0, btn_u=240.0, btn_z=24.0,      # Gotronic R1381B: 5 mm hole
+    # face, left and right of the screen (centred in the strip between side wall and screen frame)
+    spk_d=32.0, spk_depth=14.5,   # Dayton Audio CE32A-8: 32 mm round, 14.5 mm deep
+    spk_grille_d=27.0,            # grille area in the face, in front of the cone
+    spk_hole_d=3.0, spk_pitch=4.5,  # grille holes
+    # inside, on the base
+    audio_board=(50.0, 40.0),     # perfboard cut to size (w, d): headphone jack + amplifier
+    audio_spacer=3.0,             # Gotronic plastic spacers (3 mm long)
+    conv=(34.0, 67.0, 22.0), conv_u=32.0,          # Joy-IT 12->5 V converter, cable-tied to the base
+    hub=(35.0, 90.0, 15.0), hub_u=80.0,            # your spare USB hub (w, d, h) (MEASURE)
+    tie_slot=(2.5, 5.0),          # cable-tie slot pairs in the base
 
     # --- cooling: 80 mm case fan on the back panel, exhausting ---
     # Air comes in through the base slots in front of the board, rises through the
@@ -114,13 +133,12 @@ P = dict(
     fan_size=80.0, fan_thk=25.0,
     fan_pitch=71.5,              # screw hole spacing (71.5 for 80 mm fans)
     fan_screw_d=4.5,             # clearance hole for fan screws
-    fan_gap=4.0,                 # clearance between I/O plate top and fan frame
+    fan_z0=42.0,                 # fan frame bottom above the bottom of the case (clears the board's plugs)
     fan_x_offset=None,           # fan centre right of case centre (None = above the board)
     fan_grille="auto",           # "holes" = hex hole grille, "open" = one round hole + wire guard,
                                  # "auto" = holes for finger joints, open for butt (hole saw)
     grille_hole_d=6.0, grille_pitch=8.0,
     intake_slots=11,             # base slots in front of the board (4 x 40 mm each)
-    bs_vents=False,              # extra slots in the back slope (off: they'd bypass the board)
     feet_h=10.0,                 # rubber feet height: keeps the base intake off the table
 
     # --- back panel fixing battens ---
@@ -165,6 +183,7 @@ def rect_c(cx, cy, w, h):
 WOOD = "#d9b382"
 WOOD2 = "#c99e6a"
 WOOD3 = "#b8895a"
+CMP = "#555555"   # bought electronic parts
 
 
 @dataclass
@@ -235,13 +254,14 @@ def build(P):
     A5 = A6 + P["deck_len"] * unit(rad(P["deck_slope"]))
     A4 = A5 + P["face_len"] * v2(math.sin(rad(P["face_tilt"])), math.cos(rad(P["face_tilt"])))
     A3 = A4 + P["top_len"] * unit(rad(-P["top_slope"]))
-    A2 = A3 + P["back_slope_len"] * unit(rad(-P["back_slope_angle"]))
-    D = A2[0]
+    D = A3[0]
     A1, A0 = v2(D, 0), v2(0, 0)
-    VERT = [A0, A1, A2, A3, A4, A5, A6]
-    NAMES = ["base", "back", "back_slope", "top", "face", "deck", "front"]
+    VERT = [A0, A1, A3, A4, A5, A6]
+    NAMES = ["base", "back", "top", "face", "deck", "front"]
+    iTOP, iFACE, iDECK = 2, 3, 4
     # Who covers each corner: 'in' = panel arriving at the vertex, 'out' = leaving it
-    OWNER = {0: "in", 1: "in", 2: "out", 3: "out", 4: "in", 5: None, 6: "in"}
+    # (the top covers the back panel's top edge, so the back can come off)
+    OWNER = {0: "in", 1: "in", 2: "out", 3: "in", 4: None, 5: "in"}
     nE = len(VERT)
     L = [float(np.linalg.norm(VERT[(i + 1) % nE] - VERT[i])) for i in range(nE)]
     E = [(VERT[(i + 1) % nE] - VERT[i]) / L[i] for i in range(nE)]
@@ -312,17 +332,16 @@ def build(P):
     # ---- the seven panels around the profile ----
     notes = {
         "base": "Bottom. SBC tray screws through it from below.",
-        "back": "Removable: screwed to the battens. Has the I/O hatch.",
-        "back_slope": "Chamfer between roof and back, ventilation slots.",
-        "top": "Roof. Overhangs the screen face like a brow.",
+        "back": "Removable: screwed to the battens. DC jack, RJ45, fan grille.",
+        "top": "Roof, from the screen face to the back. Covers the back panel's top edge.",
         "face": "Screen bezel with the display window.",
         "deck_front": "Deck strip in front of the keyboard.",
         "deck_back": "Deck strip between keyboard and screen (cable notch).",
-        "front": "Low front panel under the deck.",
+        "front": "Low front panel under the deck. USB, headphones, power button, speaker grilles.",
     }
     # keyboard well: the deck is two strips, the keyboard sits between the side walls
     clr = P["kb_clr"]
-    Ld, e5 = L[5], E[5]
+    Ld, e5 = L[iDECK], E[iDECK]
     n5 = rot90(e5)
     f0 = P["kb_front_margin"]
     f1 = f0 + P["kb_d"] + 2 * clr + P["kb_cable_gap"]
@@ -354,15 +373,28 @@ def build(P):
 
     # ---- screen: window, pocket frames, retainer ----
     face = pan["face"]
-    sc = (s0[4] + L[4]) / 2 - P["scr_offset"]
+    sc = (s0[iFACE] + L[iFACE]) / 2 - P["scr_offset"]
     uc = inner / 2
     win = rect_c(uc + P["act_dx"], sc - P["act_dy"], P["act_w"] + 2 * P["win_margin"],
                  P["act_h"] + 2 * P["win_margin"])
+    # speakers left and right of the screen, glued behind a round grille of holes
+    spk_u = (uc - (P["scr_w"] / 2 + P["scr_clr"] + P["frame_side"])) / 2
+    g, hd = P["spk_pitch"], P["spk_hole_d"]
+    for k, cu in enumerate((spk_u, inner - spk_u)):
+        for j in range(-6, 7):
+            for i in range(-6, 7):
+                x, y = (i + 0.5 * (j % 2)) * g, j * g * math.sqrt(3) / 2
+                if math.hypot(x, y) + hd / 2 <= P["spk_grille_d"] / 2:
+                    win = win.union(circle(cu + x, sc + y, hd))
+        add_local(f"speaker_{'LR'[k]}", "", face, circle(cu, sc, P["spk_d"]), t, P["spk_depth"], CMP,
+                  "component", explode=tuple(face.N * 0.8))
+    info.update(spk_room=2 * spk_u - P["spk_d"])
     face.shape = face.shape.difference(win)
     fb = P["frame_border"]
-    fw, fh = P["scr_w"] + 2 * fb, P["scr_h"] + 2 * fb
+    fw, fh = P["scr_w"] + 2 * P["scr_clr"] + 2 * P["frame_side"], P["scr_h"] + 2 * fb
     frame_outer = rect_c(uc, sc, fw, fh)
-    hole_pos = [(uc + sx * (fw / 2 - fb / 2), sc + sy * (fh / 2 - fb / 2)) for sx in (-1, 1) for sy in (-1, 1)]
+    # retainer screws in the top and bottom borders (the side borders are too narrow)
+    hole_pos = [(uc + sx * (fw / 2 - 14), sc + sy * (fh / 2 - fb / 2)) for sx in (-1, 1) for sy in (-1, 1)]
     pocket = rect_c(uc, sc, P["scr_w"] + 2 * P["scr_clr"], P["scr_h"] + 2 * P["scr_clr"])
     n_layers = math.ceil((P["scr_edge_thk"] + 0.3) / t)
     fr_shape = frame_outer.difference(pocket).difference(unary_union([circle(x, y, P["screw_pilot"]) for x, y in hole_pos]))
@@ -429,34 +461,24 @@ def build(P):
     info.update(intake_area=len(vents) * 4 * 40, hs_top=pcb_z + P["hs_z"] + P["hs_h"],
                 hs_port_gap=(yb1 - P["sbc_port_d"]) - (hs_c[1] + P["hs_d"] / 2))
 
-    # ---- back panel: I/O hatch, plate, DC jack, battens ----
+    # ---- back panel: DC jack + RJ45 extension (back panel v = height z) ----
     back = pan["back"]
-    hz0 = 2 * t + P["standoff_h"] - 4
-    hatch = box(ucb - P["io_hatch_w"] / 2, hz0, ucb + P["io_hatch_w"] / 2, hz0 + P["io_hatch_h"])
-    hcz = hz0 + P["io_hatch_h"] / 2
-    ib = P["io_border"]
-    plate_r = box(ucb - P["io_hatch_w"] / 2 - ib, hz0 - ib, ucb + P["io_hatch_w"] / 2 + ib, hz0 + P["io_hatch_h"] + ib)
-    px0, py0, px1, py1 = plate_r.bounds
-    plate_holes = [(x, y) for x in (px0 + ib / 2, px1 - ib / 2) for y in (py0 + ib / 2, py1 - ib / 2)]
-    back_holes = [hatch] + [circle(x, y, P["screw_pilot"]) for x, y in plate_holes]
-    if P["dc_jack_d"] > 0:
-        back_holes.append(circle(px0 - 22, hcz, P["dc_jack_d"]))
-    if P["power_btn_d"] > 0:
-        back_holes.append(circle(px0 - 52, hcz, P["power_btn_d"]))
-    plate_shape = plate_r.difference(unary_union(
-        [rect_c(ucb, hcz, P["io_cut_w"], P["io_cut_h"])] + [circle(x, y, P["screw_clear"]) for x, y in plate_holes]))
-    add_local("io_plate", "io_plate", back, plate_shape, -t, color=WOOD3, explode=(0, 1.6, 0),
-              note="Swappable I/O plate, cut its opening to match your board's ports.")
+    back_holes = [circle(P["dc_u"], P["dc_z"], P["dc_jack_d"])]
+    add_local("dc_jack", "", back, circle(P["dc_u"], P["dc_z"], P["dc_body"][0]), t, P["dc_body"][1],
+              CMP, "component", explode=(0, -0.5, 0))
+    rw, rh = P["rj45_cut"]
+    ru, rz = P["rj45_u"], P["rj45_z"]
+    rj_screws = [(ru + s * P["rj45_screws"] / 2, rz) for s in (-1, 1)]
+    back_holes += [rect_c(ru, rz, rw, rh)] + [circle(x, y, P["screw_clear"]) for x, y in rj_screws]
+    add_local("rj45_ext", "", back, rect_c(ru, rz, P["rj45_body"][0], P["rj45_body"][1]), t, P["rj45_body"][2],
+              CMP, "component", explode=(0, -0.5, 0))
     # battens: vertical strips glued to the side walls, back panel screws into them
     bw = P["batten_w"]
     bz0 = t + 0.5
     bz1 = s1[1] - 1.0
-    bs_strip = Polygon([tuple(VERT[2] + s * E[2] + w * rot90(E[2])) for s, w in
-                        ((s0[2], 0), (s1[2], 0), (s1[2], t), (s0[2], t))])
-    while box(D - t - bw, bz0, D - t, bz1).intersection(bs_strip).area > 0 or \
-            box(D - t - bw, bz0, D - t, bz1).intersection(
-                Polygon([tuple(VERT[3] + s * E[3] + w * rot90(E[3])) for s, w in
-                         ((s0[3], 0), (s1[3], 0), (s1[3], t), (s0[3], t))])).area > 0:
+    top_strip = Polygon([tuple(VERT[iTOP] + s * E[iTOP] + w * rot90(E[iTOP])) for s, w in
+                         ((s0[iTOP], 0), (s1[iTOP], 0), (s1[iTOP], t), (s0[iTOP], t))])
+    while box(D - t - bw, bz0, D - t, bz1).intersection(top_strip).area > 0:
         bz1 -= 1.0
     bz1 -= 1.0
     batten = box(D - t - bw, bz0, D - t, bz1)
@@ -469,12 +491,12 @@ def build(P):
     bv = [bz0 + 0.2 * (bz1 - bz0), bz0 + 0.8 * (bz1 - bz0)]
     back_holes += [circle(u, v, P["screw_clear"]) for u in (t, inner - t) for v in bv]
 
-    # ---- 80 mm exhaust fan, inside the back panel, right above the I/O plate ----
+    # ---- 80 mm exhaust fan, inside the back panel, above the board's plugs ----
     fs, fp = P["fan_size"], P["fan_pitch"]
     fxo = P["sbc_x_offset"] if P["fan_x_offset"] is None else P["fan_x_offset"]
     fu = inner / 2 + fxo
     fu = min(max(fu, 2 * t + 2 + fs / 2), inner - 2 * t - 2 - fs / 2)   # stay clear of the battens
-    fv = py1 + P["fan_gap"] + fs / 2
+    fv = P["fan_z0"] + fs / 2
     grille = P["fan_grille"]
     if grille == "auto":
         grille = "holes" if finger else "open"
@@ -495,37 +517,90 @@ def build(P):
     add_local("fan_hub", "", back, circle(fu, fv, 30), t, P["fan_thk"], "#444444", "component",
               explode=(0, -0.8, 0))
     info.update(fan_grille=grille, fan_c=(fu + t, fv), fan_bottom=fv - fs / 2)
-    dress["io"] = dict(frame="back", c=(ucb, hcz), cut=(P["io_cut_w"], P["io_cut_h"]), plate_w=-t,
-                       plate_screws=plate_holes,
-                       dc=(px0 - 22, hcz) if P["dc_jack_d"] > 0 else None, dc_d=P["dc_jack_d"],
-                       btn=(px0 - 52, hcz) if P["power_btn_d"] > 0 else None, btn_d=P["power_btn_d"])
+    dress["io"] = dict(frame="back", plate_screws=rj_screws, plate_w=0.0,
+                       dc=(P["dc_u"], P["dc_z"]), dc_d=P["dc_jack_d"], btn=None, btn_d=P["power_btn_d"])
     dress["back_screws"] = dict(frame="back", w=-0.0, pts=[(u, v) for u in (t, inner - t) for v in bv])
     dress["fan"] = dict(frame="back", c=(fu, fv), size=fs, thk=P["fan_thk"], w=t, screws=fan_holes,
                         grille=grille)
     back.shape = back.shape.difference(unary_union(back_holes))
 
-    # ---- vents in the back slope ----
-    bsl = pan["back_slope"]
-    vc = (s0[2] + s1[2]) / 2
-    if P["bs_vents"]:
-        slots = [rect_c(u, vc, 40, 5) for u in np.arange(45, inner - 44, 52)]
-        bsl.shape = bsl.shape.difference(unary_union(slots))
+    # ---- front panel: dual USB, headphone jack, power button, 2 speakers ----
+    # front panel frame: u across, v = distance down from the top of the front profile edge (z = front_h - v)
+    front = pan["front"]
+    fh = P["front_h"]
+    front_holes = []
+    uw, uh = P["usb_cut"]
+    uu, uz = P["usb_u"], P["usb_z"]
+    usb_screws = [(uu + s * P["usb_screws"] / 2, fh - uz) for s in (-1, 1)]
+    front_holes += [rect_c(uu, fh - uz, uw, uh)] + [circle(x, y, P["screw_clear"]) for x, y in usb_screws]
+    add_local("usb_ext", "", front, rect_c(uu, fh - uz, P["usb_body"][0], P["usb_body"][1]), t, P["usb_body"][2],
+              CMP, "component", explode=(0, 0.5, 0))
+    front_holes.append(circle(P["btn_u"], fh - P["btn_z"], P["power_btn_d"]))
+    add_local("power_button", "", front, rect_c(P["btn_u"], fh - P["btn_z"], 8, 8), t, 12.0,
+              CMP, "component", explode=(0, 0.5, 0))
+
+    # ---- audio board on the base, right behind the headphone hole ----
+    # base frame: u across, v = depth y from the front, w up (inside surface at w = t)
+    aw, ad = P["audio_board"]
+    sp = P["audio_spacer"]
+    hu = P["hp_u"]
+    ab = box(hu - 12, t, hu - 12 + aw, t + ad)
+    ab_x0, ab_y0, ab_x1, ab_y1 = ab.bounds
+    ab_holes = [(x, y) for x in (ab_x0 + 4, ab_x1 - 4) for y in (ab_y0 + 4, ab_y1 - 4)]
+    ab_shape = ab.difference(unary_union([circle(x, y, P["screw_clear"]) for x, y in ab_holes]))
+    add_local("audio_board", "", base, ab_shape, t + sp, 1.6, "#3d6e9e", "component", explode=(0, 0, 0.5))
+    jz = t + sp + 1.6                      # top of the perfboard
+    add_local("headphone_jack", "", base, box(hu - 3, t, hu + 3, t + 14), jz, 5.5, CMP, "component",
+              explode=(0, 0, 0.5))
+    hp_z = jz + 2.75                       # jack centre height (MEASURE the FS352)
+    front_holes.append(circle(hu, fh - hp_z, P["hp_hole_d"]))
+    add_local("amplifier", "", base, box(hu + 12, t + 12, hu + 12 + 23, t + 12 + 16), jz, 4.0, "#2f7d32",
+              "component", explode=(0, 0, 0.5))
+    base_holes = [circle(x, y, P["screw_clear"]) for x, y in ab_holes]
+
+    # ---- 12 -> 5 V converter and the USB hub, cable-tied to the base ----
+    tw, tl = P["tie_slot"]
+
+    def tie_slots(u0, u1, ys):
+        return [rect_c(u, y, tw, tl) for u in (u0 - tw / 2 - 1.5, u1 + tw / 2 + 1.5) for y in ys]
+    cw, cd, ch = P["conv"]
+    cu0, cy1 = P["conv_u"], D - t - 20
+    add_local("converter", "", base, box(cu0, cy1 - cd, cu0 + cw, cy1), t, ch, "#1d4f8f", "component",
+              explode=(0, 0, 0.5))
+    base_holes += tie_slots(cu0, cu0 + cw, (cy1 - cd + 12, cy1 - 12))
+    hw_, hd_, hh_ = P["hub"]
+    hu0, hy1 = P["hub_u"], D - t - 30
+    add_local("usb_hub", "", base, box(hu0, hy1 - hd_, hu0 + hw_, hy1), t, hh_, "#dddddd", "component",
+              explode=(0, 0, 0.5))
+    base_holes += tie_slots(hu0, hu0 + hw_, (hy1 - hd_ + 14, hy1 - 14))
+    front.shape = front.shape.difference(unary_union(front_holes))
+    base.shape = base.shape.difference(unary_union(base_holes))
+    info.update(hp_z=hp_z)
 
     # ---- butt mode: shorten corner strips so they don't hit battens / each other ----
     if not finger:
         def strip(m, a, b):
             (wa, wb), p2, e, n = m["w"], m["p2"], m["e"], m["n"]
             return Polygon([tuple(p2 + v * e + w * n) for v, w in ((a, wa), (b, wa), (b, wb), (a, wb))])
-        fixed = [pc for pc in pieces if pc.part == "batten"]
+        # obstacles: battens + the speakers behind the face (as Y/Z sections through the strip)
+        fixed = [pc for pc in pieces if pc.part == "batten" or pc.name.startswith("speaker_")]
         cl = sorted([pc for pc in pieces if pc.part == "cleat"], key=lambda pc: pc.meta["panel"] == "base")
         for pc in cl:
             m = pc.meta
             a, b = m["v"]
             blocked = []
             for o in fixed:
-                if (o.w0 < W / 2) != (pc.w0 < W / 2):
-                    continue
-                hit = pc.shape.intersection(o.shape.buffer(1.0))
+                if abs(o.N[0]) > 0.99:     # batten / strip: same Y/Z frame, check it's on the same side
+                    if (o.w0 < W / 2) != (pc.w0 < W / 2):
+                        continue
+                    o_yz = o.shape
+                else:   # e.g. a round speaker: union of slices across the strip's width
+                    secs = [section(o, x) for x in np.linspace(pc.w0 + 0.2, pc.w0 + P["cleat"] - 0.2, 9)]
+                    secs = [s for s in secs if s is not None and not s.is_empty]
+                    if not secs:
+                        continue
+                    o_yz = unary_union(secs)
+                hit = pc.shape.intersection(o_yz.buffer(1.0))
                 if hit.area > 1e-6:
                     proj = [float((np.array(xy) - m["p2"]) @ m["e"]) for xy in hit.exterior.coords] \
                         if hit.geom_type == "Polygon" else \
@@ -538,14 +613,23 @@ def build(P):
                 cur = max(cur, hi)
             if cur < b:
                 free.append((cur, b))
-            fa, fb = max(free, key=lambda iv: iv[1] - iv[0]) if free else (a, a)
-            if fb - fa < 15:
+            # keep every free stretch long enough to be worth gluing (e.g. above and below a speaker)
+            free = [iv for iv in free if iv[1] - iv[0] >= 15]
+            if not free:
                 pieces.remove(pc)
                 continue
-            pc.shape = strip(m, fa, fb)
-            fixed.append(pc)
-            if m["side"] == "L":
-                cleats.append((m["panel"], fb - fa))
+            for k, (fa, fb) in enumerate(free):
+                if k == 0:
+                    seg = pc
+                else:
+                    seg = Piece(f"{pc.name}_{k+1}", pc.part, pc.shape, pc.O, pc.U, pc.V, pc.N, pc.w0, pc.thk,
+                                pc.color, pc.kind, explode=pc.explode)
+                    seg.meta = m
+                    pieces.append(seg)
+                seg.shape = strip(m, fa, fb)
+                fixed.append(seg)
+                if m["side"] == "L":
+                    cleats.append((m["panel"], fb - fa))
 
     # ---- side panels ----
     side_shape = profile.difference(unary_union(side_cuts))
@@ -780,7 +864,7 @@ def write_scad(path, pieces, info, P):
             cond = "show_left_side"
         elif pc.name == "side_R":
             cond = "show_right_side"
-        elif pc.name in ("top", "back_slope"):
+        elif pc.name == "top":
             cond = "show_top"
         alpha = 0.85 if pc.kind == "component" else 1.0
         L.append(f"// {pc.name}  ({pc.part or 'component'})")
@@ -841,6 +925,19 @@ def write_scene_json(path, pieces, info, P):
             return [py(v) for v in x]
         return x
 
+    def piece_mesh(shape):
+        """Outline rings + a constrained triangulation of the face (indices into the joined rings).
+        Blender's own curve fill mis-fills panels whose holes come close to the edge."""
+        rs = [[(round(x, 3), round(y, 3)) for x, y in r[:-1]] for r in rings(shape)]
+        idx = {xy: i for i, xy in enumerate(xy for r in rs for xy in r)}
+        tris = []
+        for tri in getattr(shapely.constrained_delaunay_triangles(shape), "geoms", []):
+            c = [(round(x, 3), round(y, 3)) for x, y in tri.exterior.coords[:3]]
+            if all(xy in idx for xy in c):
+                tris.append([idx[xy] for xy in c])
+        return rs, tris
+
+    meshes = [piece_mesh(pc.shape) for pc in pieces]
     out = dict(
         W=P["W"], D=info["D"], H=info["H"], t=P["t"], joints=P["joints"], screen_image=screen_image(),
         P={k: py(v) for k, v in P.items()},
@@ -848,8 +945,8 @@ def write_scene_json(path, pieces, info, P):
         pieces=[dict(name=pc.name, part=pc.part, kind=pc.kind, color=pc.color,
                      O=py(pc.O), U=py(pc.U), V=py(pc.V), N=py(pc.N), w0=float(pc.w0), thk=float(pc.thk),
                      explode=py(np.array(pc.explode, dtype=float)), bounds=list(pc.shape.bounds),
-                     rings=[[(round(x, 3), round(y, 3)) for x, y in r[:-1]] for r in rings(pc.shape)])
-                for pc in pieces],
+                     rings=m[0], tris=m[1])
+                for pc, m in zip(pieces, meshes)],
     )
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f)
@@ -879,6 +976,7 @@ def render_blender(outdir, fast=False):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0 or "HQ_DONE" not in r.stdout:
         print("Blender render failed:\n", r.stdout[-3000:], r.stderr[-2000:])
+        return []
     return sorted(f for f in os.listdir(outdir) if f.startswith("hq_") and f.endswith(".png"))
 
 
@@ -999,6 +1097,62 @@ def cooling_png(pieces, info, P, outdir):
     plt.close(fig)
 
 
+def layout_png(pieces, info, P, outdir):
+    """Top view of the base with every part on it, plus the front and back panels seen from outside."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Polygon as MPoly, Rectangle
+    byname = {pc.name: pc for pc in pieces}
+    t, W, D = P["t"], P["W"], info["D"]
+    fig, axes = plt.subplots(3, 1, figsize=(11, 17), gridspec_kw=dict(height_ratios=[D, P["front_h"] + 20, 130]))
+
+    def draw_shape(ax, g, tf, **kw):
+        for i, r in enumerate(rings(g)):
+            pts = np.array([tf(x, y) for x, y in r])
+            ax.add_patch(MPoly(pts, closed=True, **(kw if i == 0 else dict(kw, facecolor="white"))))
+
+    # 1. base, top view (X across, Y depth, front at the bottom)
+    ax = axes[0]
+    draw_shape(ax, byname["base"].shape, lambda u, v: (u + t, v), facecolor=WOOD, edgecolor="k", lw=0.5)
+    for nm in ("sbc_tray", "sbc", "heatsink", "converter", "usb_hub", "audio_board", "amplifier",
+               "headphone_jack", "usb_ext", "power_button", "speaker_L", "speaker_R", "rj45_ext", "dc_jack", "fan"):
+        if nm not in byname:
+            continue
+        a0, a1 = aabb(byname[nm])
+        ax.add_patch(Rectangle((a0[0], a0[1]), a1[0] - a0[0], a1[1] - a0[1], facecolor=byname[nm].color,
+                               alpha=0.55, edgecolor="k", lw=0.6))
+        ax.text((a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2, nm.replace("_", " "), ha="center", va="center",
+                fontsize=7, rotation=90 if a1[1] - a0[1] > 2 * (a1[0] - a0[0]) else 0)
+    ax.set_xlim(-10, W + 10)
+    ax.set_ylim(-10, D + 10)
+    ax.set_aspect("equal")
+    ax.set_title("Base, seen from above (front at the bottom). Boxes: parts on the base and behind the panels")
+    ax.grid(alpha=0.3)
+    # 2. front panel seen from the front, 3. back panel seen from behind (mirrored so it reads as seen)
+    fh = P["front_h"]
+    for ax, nm, tf, title in (
+            (axes[1], "front", lambda u, v: (u + t, fh - v), "Front panel, seen from the front"),
+            (axes[2], "back", lambda u, v: (W - (u + t), v), "Back panel (lower part), seen from behind")):
+        draw_shape(ax, byname[nm].shape, tf, facecolor=WOOD, edgecolor="k", lw=0.5)
+        ax.set_xlim(-10, W + 10)
+        ax.set_ylim(-5, fh + 5 if nm == "front" else 125)
+        ax.set_aspect("equal")
+        ax.set_title(title)
+        ax.grid(alpha=0.3)
+    labels_f = [("dual USB", P["usb_u"], P["usb_z"]), ("headphones", P["hp_u"], info["hp_z"]),
+                ("power", P["btn_u"], P["btn_z"])]
+    for s, u, z in labels_f:
+        axes[1].annotate(s, (u + t, z), (u + t, fh + 2), ha="center", fontsize=8,
+                         arrowprops=dict(arrowstyle="-", lw=0.5))
+    for s, u, z in (("DC 12 V", P["dc_u"], P["dc_z"]), ("RJ45", P["rj45_u"], P["rj45_z"])):
+        axes[2].annotate(s, (W - (u + t), z), (W - (u + t), z - 18), ha="center", fontsize=8,
+                         arrowprops=dict(arrowstyle="-", lw=0.5))
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "layout.png"), dpi=100)
+    plt.close(fig)
+
+
 def write_parts_list(path, parts, sheets, info, problems, P):
     t, W = P["t"], P["W"]
     L = [f"# Cut list - retro kid computer enclosure", "",
@@ -1028,9 +1182,12 @@ def write_parts_list(path, parts, sheets, info, problems, P):
           f"- 4 x M3 screws + 4 x M3 brass standoffs ({P['standoff_h']:.0f} mm) for the board",
           "- 4 x short wood screws (3 x 10 mm) tray -> base, from below",
           "- 4 x wood screws (3 x 12 mm) screen retainer -> pocket frames",
-          "- 4 x wood screws (3 x 12 mm) I/O plate -> back panel",
           "- 4 x wood screws (3 x 16 mm) back panel -> battens (pre-drill the battens)",
-          f"- panel-mount DC jack ({P['dc_jack_d']:.0f} mm hole)" if P["dc_jack_d"] else "",
+          "- M3 screws + nuts: 2 for the RJ45 extension, 2 for the dual USB extension, "
+          f"4 for the audio board (on {P['audio_spacer']:.0f} mm spacers, from under the base)",
+          "- cable ties through the slot pairs in the base: 2 for the 5 V converter, 2 for the USB hub",
+          "- the 2 speakers are glued (hot glue / contact glue) behind their grilles in the front panel",
+          "- electronics and their panel holes: see ../../parts_connectivity.md",
           f"- 1 x {P['fan_size']:.0f} x {P['fan_size']:.0f} x {P['fan_thk']:.0f} mm 5 V fan (e.g. Noctua NF-A8 5V), "
           "mounted inside the back panel, blowing OUT; 4 fan screws through the back panel",
           "- XU4 heatsink 40 x 40 x 25 mm (Hardkernel 'tall blue', the XU4Q one) + thermal paste, "
@@ -1044,9 +1201,9 @@ def write_parts_list(path, parts, sheets, info, problems, P):
           f"- Air path: {info['intake_area']:.0f} mm2 of intake slots in the base in front of the board -> up through "
           f"the heatsink fins -> out through the {P['fan_size']:.0f} mm fan in the back panel.",
           f"- Fan centre {info['fan_c'][1]:.0f} mm above the bottom of the back panel, frame bottom at "
-          f"{info['fan_bottom']:.0f} mm (just above the I/O plate). Heatsink top at {info['hs_top']:.0f} mm.",
+          f"{info['fan_bottom']:.0f} mm (above the board's plugs). Heatsink top at {info['hs_top']:.0f} mm.",
           f"- Grille: {'hex pattern of ' + str(P['grille_hole_d']) + ' mm holes' if info['fan_grille'] == 'holes' else 'one round hole (hole saw) + wire guard'}.",
-          "- The back slope has no vents on purpose: an opening next to the fan would let it pull air in "
+          "- No other vents up high on purpose: an opening next to the fan would let it pull air in "
           "from there instead of across the board.",
           "",
           "## Fit check (automatic 3D interference test)", ""]
@@ -1094,6 +1251,7 @@ def main():
     write_scad(scad, pieces, info, P)
     preview_png(pieces, info, sheets, P, OUT)
     cooling_png(pieces, info, P, OUT)
+    layout_png(pieces, info, P, OUT)
     renders = render_scad(scad, OUT) if do_render else []
     write_scene_json(os.path.join(OUT, "scene.json"), pieces, info, P)
     hq = render_blender(OUT, fast="--fast" in sys.argv) if "--blender" in sys.argv else []

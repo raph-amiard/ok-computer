@@ -2,7 +2,8 @@
 
 All-in-one inspired by the TRS-80 Model 4. It holds a 10.1" HAMTYSAN touch screen in a hooded face, with a
 G-Lab Keyz Hydrogen keyboard sunk into the sloped deck. The single-board computer (Odroid XU4 for now) sits on a
-swappable tray, with a swappable I/O plate at the back.
+swappable tray. None of its ports reach the outside: panel-mount extensions bring USB and Ethernet to fixed
+holes in the panels, so a new board only needs a new tray. The electronics are listed in `parts_connectivity.md`.
 
 ## How it works
 
@@ -46,6 +47,7 @@ Outputs in `out/finger/` or `out/butt/`:
 | `parts_list.md` | cut list, hardware, automatic fit-check result |
 | `assembly.scad` | 3D assembly. Open it in OpenSCAD, use Window > Customizer for explode / hide sides / hide roof |
 | `render_*.png`, `section_views.png`, `sheets_preview.png` | previews |
+| `layout.png` | the base seen from above with every part on it, and the front and back panels with their holes |
 | `hq_*.png`, `okcomputer.blend` | Blender renders (`--blender`): hero front/back, side cutaway, exploded, keyboard close-up, plus the scene to orbit in Blender |
 | `scene.json` | every piece's outline and 3D frame, read by `render_blender.py` |
 
@@ -57,6 +59,9 @@ reports any piece or component (screen, keyboard, board) that overlaps another.
 - **The case is exactly as wide as the keyboard** (`W = kb_w + kb_side_clr + 2t`). The keyboard drops between
   the two side walls onto a shelf, between a front and a back deck strip. Its cable runs under the back strip
   (there is a small notch, `kb_cable_notch`). If the plug doesn't clear, set `kb_cable_gap` to open a gap.
+- The profile is six panels: base, square back, roof, screen face, deck, front. The depth is set by
+  `top_len` (roof length) and the height mainly by `face_len`. The minimum is about `top_len=40`
+  (the fan behind the screen); the interference check flags it if you go further.
 - Where two panels around the profile meet at an angle, they butt and get glued. On the obtuse outside
   corners this leaves a small V-groove, which you can sand or fill.
 - **Back panel is removable.** It is not glued: 4 screws go into vertical battens (2 layers of plywood) glued
@@ -64,12 +69,24 @@ reports any piece or component (screen, keyboard, board) that overlaps another.
 - Screen: the face has a window slightly larger than the active area. Behind it, the pocket frames (glued
   to the face) hold the screen edges, and a retainer frame is screwed on to clamp it.
 - Board: mounted with standoffs on `sbc_tray`, which screws to the base from below. For a new board, change
-  the `sbc_*` parameters and re-cut only the tray and the `io_plate`.
+  the `sbc_*` parameters and re-cut only the tray. Its port edge sits `sbc_back_gap` (45 mm) from the back
+  panel, so the plugs and their cable bends fit.
+- **Panel jacks** (positions and sizes in the `P` dict, "panel jacks" section):
+  - front: dual USB extension, headphone jack, power button;
+  - face: two speaker grilles, left and right of the screen (the screen frame is only `frame_side`, 6 mm, wide
+    on the sides to make room; its retainer screws sit in the top and bottom borders);
+  - back: 12 V DC jack, RJ45 extension, fan grille.
+- **Inside, on the base** (see `layout.png`):
+  - the audio board (headphone jack + amplifier on a piece of perfboard) on 4 short spacers, screwed from
+    under the base, right behind the headphone hole;
+  - the 5 V converter and the USB hub, each held by 2 cable ties through slot pairs in the base.
+- The headphone hole is 10 mm, wider than the jack, because the plug has to reach through 6 mm of wood.
+  If your headphone plug's body is fatter, widen `hp_hole_d`.
 - **Cooling** (no noisy stock fan): the XU4 gets the 40 x 40 x 25 mm passive "tall blue" heatsink
-  (Hardkernel, the one from the XU4Q), and an 80 mm 5 V fan is screwed inside the back panel, just above the
-  I/O plate, blowing **out**. Air comes in through the slots in the base in front of the board, rises through
+  (Hardkernel, the one from the XU4Q), and an 80 mm 5 V fan is screwed inside the back panel, above the
+  board's plugs, blowing **out**. Air comes in through the slots in the base in front of the board, rises through
   the heatsink fins and leaves through the fan. The case must stand on feet (`feet_h`, 10 mm) so the base
-  slots can breathe. The back slope has no vents on purpose (`bs_vents`), so the fan doesn't just pull air in
+  slots can breathe. There are no other vents up high on purpose, so the fan doesn't just pull air in
   next to itself. The grille is a hex pattern of holes with finger joints, or one round hole-saw hole plus a
   wire guard in butt mode (`fan_grille`). Put a small connector on the fan lead so the back panel comes off.
   `section_cooling.png` shows the air path.
@@ -77,14 +94,17 @@ reports any piece or component (screen, keyboard, board) that overlaps another.
 ## Suggested assembly order
 
 1. Glue the screen frames behind the face (use the screw holes to align them).
-2. Dry-fit everything first. Then glue base + front + deck + face + top + back slope + keyboard shelf into
+2. Glue the speakers behind their grilles in the face, and fit the panel jacks (USB, power button) into the
+   front panel.
+3. Dry-fit everything first. Then glue base + front + deck + face + top + keyboard shelf into
    one side, add the other side, clamp, and check that it's square.
-3. Glue the battens to the side walls (2 layers each side), using the back panel as a spacer.
-4. Mount the screen + retainer, the board on its tray, the I/O plate. Cable up, then screw the back on.
+4. Glue the battens to the side walls (2 layers each side), using the back panel as a spacer.
+5. Mount the screen + retainer, the board on its tray, the audio board, the converter and the hub. Fit the
+   DC jack and the RJ45 extension into the back panel. Cable up, then screw the back on.
 
 ## Before cutting: measure these!
 
-Already measured: keyboard 316 x 104 x 40, screen outer 234 x 142. Still estimates:
+Already measured: keyboard 316 x 104 x 30, screen outer 234 x 142. Still estimates:
 
 - **plywood thickness `t`.** "6 mm" sheets are often 5.5-6.2 mm. The case width and the joints depend on it.
 - **screen:** edge thickness `scr_edge_thk`, total thickness `scr_thk`, and where the visible area sits
@@ -93,6 +113,9 @@ Already measured: keyboard 316 x 104 x 40, screen outer 234 x 142. Still estimat
   `kb_key_inset` (1 mm) below the deck surface, so only the keys stick out. Also where the cable leaves it.
 - **Odroid XU4 mounting holes `sbc_holes`.** Current values are a guess. Also where the SoC sits
   (`hs_dx`, `hs_dy`: heatsink centre vs board centre) and how tall the port strip is (`sbc_port_h`).
+- **the panel parts, once they arrive:** RJ45 and dual USB extensions (opening, screw spacing, body size:
+  `rj45_*`, `usb_*`), the FS352 jack height (`hp_z` follows from the spacer + board + jack), your spare USB
+  hub (`hub`). Also check that the DC jack, power button and RJ45 threads/screws are long enough for 6 mm wood.
 - your laser's kerf (`kerf`) and sheet size (`sheet_w`, `sheet_h`)
 
 Test-cut one corner (a side offcut + a few tabs) to tune `fit` before cutting the whole set.
