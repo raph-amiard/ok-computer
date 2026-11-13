@@ -22,7 +22,8 @@ The Blender renders need Blender installed (found automatically under `C:\Progra
 `render_blender.py` reads `scene.json` and rebuilds every wood piece from its exact outline, with birch grain
 and visible plywood edge layers (dark laser-burnt edges in finger mode). It also replaces the component boxes
 with dressed models: a 65 % AZERTY keyboard, the screen showing an image, the XU4 with its ports and heatsink,
-the fan, screws, the DC jack and cord, and rubber feet.
+the fan, the two speakers (rim, rubber surround, cone, dust cap, magnet and their wires to the amplifier),
+the USB and RJ45 panel extensions, the power button, screws, the DC jack and cord, and rubber feet.
 
 **Screen image:** put a screenshot at `assets/screen.png` (1024 x 600). It is stretched to the active area.
 Until you do, a generated placeholder (`assets/screen_placeholder.png`) is used.
@@ -47,12 +48,14 @@ Outputs in `out/finger/` or `out/butt/`:
 | `parts_list.md` | cut list, hardware, automatic fit-check result |
 | `assembly.scad` | 3D assembly. Open it in OpenSCAD, use Window > Customizer for explode / hide sides / hide roof |
 | `render_*.png`, `section_views.png`, `sheets_preview.png` | previews |
-| `layout.png` | the base seen from above with every part on it, and the front and back panels with their holes |
-| `hq_*.png`, `okcomputer.blend` | Blender renders (`--blender`): hero front/back, side cutaway, exploded, keyboard close-up, plus the scene to orbit in Blender |
+| `layout.png` | the base seen from above with every part on it, and the back panel and both side walls with their holes |
+| `hq_*.png`, `okcomputer.blend` | Blender renders (`--blender`): hero front/back, side cutaway, exploded, keyboard and speaker close-ups, plus the scene to orbit in Blender |
 | `scene.json` | every piece's outline and 3D frame, read by `render_blender.py` |
 
 The script also runs a **3D interference check**: it slices the model every 1 mm across the width and
-reports any piece or component (screen, keyboard, board) that overlaps another.
+reports any piece or component (screen, keyboard, board) that overlaps another. It also prints how much
+wood is left between each jack hole and the nearest edge, finger-joint notch or other hole, and warns
+below `min_web` (4 mm).
 
 ## Construction
 
@@ -72,13 +75,18 @@ reports any piece or component (screen, keyboard, board) that overlaps another.
   the `sbc_*` parameters and re-cut only the tray. Its port edge sits `sbc_back_gap` (45 mm) from the back
   panel, so the plugs and their cable bends fit.
 - **Panel jacks** (positions and sizes in the `P` dict, "panel jacks" section):
-  - front: dual USB extension, headphone jack, power button;
-  - face: two speaker grilles, left and right of the screen (the screen frame is only `frame_side`, 6 mm, wide
+  - nothing on the front, so the mouse and headphone cables don't trail across the desk in front of the
+    keyboard. Both side jacks sit low, under the keyboard shelf;
+  - right side (mouse side): dual USB extension;
+  - left side: headphone jack and power button (the headphone cable stays away from the mouse hand);
+  - face: two speakers, left and right of the screen, surface mounted: they drop into 31.5 mm
+    cut-outs from the front with the cone open (the screen frame is only `frame_side`, 6 mm, wide
     on the sides to make room; its retainer screws sit in the top and bottom borders);
   - back: 12 V DC jack, RJ45 extension, fan grille.
 - **Inside, on the base** (see `layout.png`):
   - the audio board (headphone jack + amplifier on a piece of perfboard) on 4 short spacers, screwed from
-    under the base, right behind the headphone hole;
+    under the base, against the left wall right behind the headphone hole. In butt mode the corner strip
+    along the base stops on either side of it;
   - the 5 V converter and the USB hub, each held by 2 cable ties through slot pairs in the base.
 - The headphone hole is 10 mm, wider than the jack, because the plug has to reach through 6 mm of wood.
   If your headphone plug's body is fatter, widen `hp_hole_d`.
@@ -94,8 +102,9 @@ reports any piece or component (screen, keyboard, board) that overlaps another.
 ## Suggested assembly order
 
 1. Glue the screen frames behind the face (use the screw holes to align them).
-2. Glue the speakers behind their grilles in the face, and fit the panel jacks (USB, power button) into the
-   front panel.
+2. Drop the speakers into their cut-outs in the face from the front and glue them from behind (a bead of
+   hot glue or silicone around the body), and fit the panel jacks into the side walls: the dual USB
+   on the right, the power button on the left.
 3. Dry-fit everything first. Then glue base + front + deck + face + top + keyboard shelf into
    one side, add the other side, clamp, and check that it's square.
 4. Glue the battens to the side walls (2 layers each side), using the back panel as a spacer.

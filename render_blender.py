@@ -5,7 +5,7 @@ High-quality concept renders. Runs INSIDE Blender (no shapely needed):
 
 (or simply `python enclosure.py --blender`). Reads out/<mode>/scene.json written by
 enclosure.py, rebuilds every wood piece from its exact outline, swaps the component
-boxes (keyboard, screen, board, fan) for dressed models, and renders a few views.
+boxes (keyboard, screen, board, fan, speakers, panel jacks) for dressed models, and renders a few views.
 Writes out/<mode>/hq_*.png and out/<mode>/okcomputer.blend.
 
 1 Blender unit = 1 m (the scene coordinates are mm * 0.001).
@@ -176,7 +176,23 @@ M = dict(
     led_g=principled("led_green", "#20ff60", 0.3, emit="#20ff60", strength=6),
     led_y=principled("led_amber", "#ffb020", 0.3, emit="#ffb020", strength=6),
     gold=principled("gold", "#d8b04a", 0.25, 1.0),
+    cone=principled("spk_cone", "#2a2a2c", 0.85),           # matte treated-paper cone
+    surround=principled("spk_surround", "#171718", 0.7),    # rubber roll surround
+    dustcap=principled("spk_dustcap", "#0e0e10", 0.3, coat=0.4),
+    spk_frame=principled("spk_frame", "#1b1c1f", 0.35, 0.8),  # black-painted steel basket
+    magnet=principled("spk_magnet", "#8d9096", 0.3, 1.0),
+    wire_r=principled("wire_red", "#b3221c", 0.45),
+    wire_k=principled("wire_black", "#151515", 0.45),
+    btn_red=principled("button_red", "#c8261e", 0.35),
 )
+_cmat = {}
+
+
+def comp_mat(color):
+    """Plain components (audio board, converter, hub...) keep their own colour."""
+    if color not in _cmat:
+        _cmat[color] = principled(f"comp_{color}", color, 0.45)
+    return _cmat[color]
 
 
 def screen_mat():
@@ -340,6 +356,32 @@ class Mesh:
                                     radius1=r * S, radius2=(r if r2 is None else r2) * S,
                                     depth=abs(z1 - z0) * S, matrix=m)
         self._tag(res["verts"], mat)
+
+    def lathe(self, cx, cy, prof, mat, segs=48, xf=None):
+        """Surface of revolution around the local z axis through (cx, cy): prof = [(r, z), ...].
+        A point with r = 0 closes the surface (no hole)."""
+        base = Matrix.Translation(Vector((cx, cy, 0)) * S)
+        if xf is not None:
+            base = xf @ base
+        rings = []
+        for r, z in prof:
+            if r <= 1e-6:
+                rings.append([self.bm.verts.new(base @ (Vector((0, 0, z)) * S))])
+                continue
+            rings.append([self.bm.verts.new(base @ (Vector((r * math.cos(2 * math.pi * i / segs),
+                                                             r * math.sin(2 * math.pi * i / segs), z)) * S))
+                          for i in range(segs)])
+        mi = self._mi(mat)
+        for a, b in zip(rings, rings[1:]):
+            for i in range(segs):
+                j = (i + 1) % segs
+                if len(a) == 1:
+                    vs = (a[0], b[i], b[j])
+                elif len(b) == 1:
+                    vs = (a[i], a[j], b[0])
+                else:
+                    vs = (a[i], a[j], b[j], b[i])
+                self.bm.faces.new(vs).material_index = mi
 
     def quad_uv(self, x0, y0, x1, y1, z, mat, flip=True):
         """Single quad facing -z (towards the viewer of the face frame), UV = image."""
@@ -612,9 +654,22 @@ def fan_and_back():
     for x, y in DR["back_screws"]["pts"]:
         m.cyl(x, y, -2.2, 0.0, 3.4, M["metal"], segs=24, r2=2.8)
     io = DR["io"]
-    for x, y in io["plate_screws"]:
-        m.cyl(x, y, io["plate_w"] - 2.2, io["plate_w"], 3.4, M["metal"], segs=24, r2=2.8)
     m.done("fan_and_screws", F, "fan", bevel=0.2)
+    # RJ45 extension: black flange outside the panel, socket opening, 2 screws
+    if "rj45_ext" in PIECES and io["plate_screws"]:
+        (ax, ay), (bx, by) = io["plate_screws"][0], io["plate_screws"][-1]
+        cx, cy = (ax + bx) / 2, (ay + by) / 2
+        hw, hh = abs(bx - ax) / 2 + 5.0, P["rj45_cut"][1] / 2 + 3.5
+        rj = Mesh()
+        rj.box(cx - hw, cy - hh, -2.0, cx + hw, cy + hh, 0.0, M["black"], top_inset=-0.6)
+        rj.box(cx - 6.4, cy - 5.6, -2.05, cx + 6.4, cy + 5.0, -0.5, M["chip"])
+        rj.box(cx - 3.0, cy + 5.0, -2.05, cx + 3.0, cy + 6.8, -0.5, M["chip"])    # latch notch
+        for k in range(8):
+            px = cx - 4.45 + k * 1.27
+            rj.box(px - 0.3, cy - 5.6, -1.2, px + 0.3, cy - 4.4, -0.55, M["gold"])
+        for x, y in io["plate_screws"]:
+            rj.cyl(x, y, -3.4, -2.0, 3.0, M["metal"], segs=24, r2=2.5)
+        rj.done("rj45_socket", F, "rj45_ext", bevel=0.25)
     # panel-mount DC jack (+ plugged-in power cord)
     if io["dc"]:
         j = Mesh()
@@ -629,13 +684,120 @@ def fan_and_back():
         b = F @ (Vector((x, y, -60)) * S)
         c = Vector((b.x, b.y + 0.02, -DR["feet"]["h"] * S + 0.003))
         d = Vector((b.x - 0.05, b.y + 0.14, -DR["feet"]["h"] * S + 0.003))
-        cable([a, b, c, d], 1.9, "back")
+        e = Vector((b.x - 0.12, b.y + 1.2, -DR["feet"]["h"] * S + 0.003))   # runs off out of frame
+        cable([a, b, c, d, e], 1.9, "back")
     if io["btn"]:
         bt = Mesh()
         x, y = io["btn"]
         bt.cyl(x, y, -3.0, 0.0, io["btn_d"] / 2 + 2, M["metal"], segs=32)
         bt.cyl(x, y, -4.0, -3.0, io["btn_d"] / 2 - 1, M["black"], segs=32)
         bt.done("power_button", F, "back", bevel=0.3)
+
+
+# ----------------------------------------------------------------------------
+# speakers: Dayton CE32A-8, surface mounted in the face (local w < 0 = outside)
+# ----------------------------------------------------------------------------
+def speakers():
+    amp = PIECES.get("amplifier")
+    for side in "LR":
+        nm = f"speaker_{side}"
+        if nm not in PIECES:
+            continue
+        p = PIECES[nm]
+        F = frame(nm)
+        x0, y0, x1, y1 = p["bounds"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        R = P["spk_d"] / 2
+        fl = P["spk_flange"]
+        rc = P["spk_cut_d"] / 2 - 0.15        # basket body, inside the cut-out
+        depth = p["thk"]                      # behind the face's outer surface
+        m = Mesh()
+        # front: steel rim
+        m.lathe(cx, cy, [(R - 2.6, -0.35), (R - 2.2, -fl), (R - 0.4, -fl), (R, -fl + 0.4), (R, 0.0)],
+                M["spk_frame"], segs=64)
+        # fat half-roll rubber surround (as on the CE32A), then a concave cone dish all the way to the
+        # centre: no dust cap
+        sr, sc_ = R - 2.6, 9.6
+        rr, mid = (sr - sc_) / 2, (sr + sc_) / 2
+        m.lathe(cx, cy, [(mid + rr * math.cos(math.pi * i / 14), -0.35 - rr * 1.25 * math.sin(math.pi * i / 14))
+                         for i in range(15)], M["surround"], segs=72)
+        m.lathe(cx, cy, [(sc_ * (1 - i / 12), -0.35 + 3.9 * (1 - (1 - i / 12) ** 1.6)) for i in range(13)],
+                M["cone"], segs=72)
+        # behind: basket, magnet, back plate
+        m.lathe(cx, cy, [(R, 0.0), (rc, 0.0), (rc, 3.5), (rc - 1.5, 5.0), (10.2, 6.2), (9.4, 6.2)],
+                M["spk_frame"], segs=64)
+        m.cyl(cx, cy, 6.2, depth - 1.2, 9.0, M["magnet"], segs=48)
+        m.cyl(cx, cy, depth - 1.2, depth, 9.0, M["spk_frame"], segs=48, r2=8.4)
+        # solder tabs on the basket (+ red, - black)
+        for k, a in enumerate((-0.35, 0.35)):
+            xf = Matrix.Translation(Vector((cx, cy, 0)) * S) @ Matrix.Rotation(a + math.pi / 2, 4, "Z")
+            m.box(9.6, -1.2, 4.6, 12.6, 1.2, 5.0, M["metal"], xf=xf)
+        m.done(nm + "_model", F, nm, bevel=0.1, smooth=True)
+        # wires from the tabs down to the amplifier on the audio board
+        if amp is None:
+            continue
+        # route: straight back from the tabs, down behind the face to the base, then forward along
+        # the base (under the keyboard shelf) to the amplifier's pads
+        Fa = frame("amplifier")
+        Fb = frame("base")
+        Fbi = Fb.inverted()
+        ax0, ay0, ax1, ay1 = amp["bounds"]
+        az = amp["w0"] + amp["thk"]
+        for k, (a, mat) in enumerate(((-0.35, M["wire_r"]), (0.35, M["wire_k"]))):
+            ang = a + math.pi / 2
+            tx, ty = cx + 12.0 * math.cos(ang), cy + 12.0 * math.sin(ang)
+            pa = F @ (Vector((tx, ty, 5.2)) * S)
+            pb = F @ (Vector((tx, ty, 20.0)) * S)
+            lb = (Fbi @ pb) / S                         # in the base frame (mm)
+            xw = lb.x + (6 if side == "L" else -6) + k * 2.0
+            q1 = Fb @ (Vector((xw, lb.y + 6, T + 30)) * S)
+            q2 = Fb @ (Vector((xw, lb.y - 4, T + 3)) * S)
+            ex = ax0 + 4 + k * 3 + (0 if side == "L" else 9)
+            pe = Fa @ (Vector((ex, ay1 - 2, az + 0.6)) * S)
+            pd = Fa @ (Vector((ex, ay1 + 12, az + 3)) * S)
+            q3 = Fb @ (Vector((xw, (Fbi @ pd).y / S + 15, T + 3)) * S)
+            cable([pa, pb, q1, q2, q3, pd, pe], 0.65, nm, mat)
+
+
+# ----------------------------------------------------------------------------
+# side panel jacks: dual stacked USB extension (right), power button (left)
+# ----------------------------------------------------------------------------
+def side_jacks():
+    def zf(d):
+        """local w of a point d mm OUTSIDE the panel's outer surface (d < 0 = inside)"""
+        return lambda k: d["w_out"] + d["out"] * k
+    if "usb" in DR:
+        d = DR["usb"]
+        F = frame(d["frame"])
+        z = zf(d)
+        cx, cy = d["c"]
+        hs = P["usb_screws"] / 2
+        m = Mesh()
+        m.box(cx - hs - 4.5, cy - P["usb_cut"][1] / 2 - 2.5, z(2.0), cx + hs + 4.5, cy + P["usb_cut"][1] / 2 + 2.5,
+              z(0.0), M["black"])
+        for dy in (-4.2, 4.2):           # 2 stacked USB-A sockets, tongue at the bottom of each
+            m.box(cx - 6.6, cy + dy - 2.9, z(2.05), cx + 6.6, cy + dy + 2.9, z(0.3), M["metal"])
+            m.box(cx - 6.0, cy + dy - 2.35, z(2.1), cx + 6.0, cy + dy + 2.35, z(0.4), M["chip"])
+            m.box(cx - 5.4, cy + dy - 2.2, z(1.6), cx + 5.4, cy + dy - 0.3, z(0.45), M["usb3"])
+        for x, y in d["screws"]:
+            # domed head: narrower on the outside (cyl's r is at the lower local w, r2 at the upper)
+            ro, ri = 2.5, 3.0
+            m.cyl(x, y, z(3.4), z(2.0), ri if d["out"] > 0 else ro, M["metal"], segs=24,
+                  r2=ro if d["out"] > 0 else ri)
+        m.done("usb_panel", F, "usb_ext", bevel=0.2)
+    if "btn" in DR:
+        d = DR["btn"]
+        F = frame(d["frame"])
+        z = zf(d)
+        cx, cy = d["c"]
+        r = d["d"] / 2
+        m = Mesh()
+        m.cyl(cx, cy, z(1.8), z(0.0), r + 2.8, M["metal"], segs=6)               # hex nut
+        m.cyl(cx, cy, z(2.8), z(1.8), r + 0.9, M["metal"], segs=40)             # bushing
+        m.lathe(cx, cy, [(3.5, z(2.8)), (3.5, z(4.6)), (3.1, z(5.3)), (2.0, z(5.6)), (0.0, z(5.7))],
+                M["btn_red"], segs=40)
+        m.cyl(cx, cy, z(-T), z(-T - 9.0), r + 1.5, M["black"], segs=32)        # body + terminals inside
+        m.done("power_button_model", F, "power_button", bevel=0.15, smooth=True)
 
 
 def retainer_screws():
@@ -649,20 +811,24 @@ def retainer_screws():
 # ----------------------------------------------------------------------------
 # build the scene
 # ----------------------------------------------------------------------------
-DRESSED = {"keyboard", "screen", "screen_driver", "sbc", "sbc_ports", "heatsink", "fan", "fan_hub"}
+DRESSED = {"keyboard", "screen", "screen_driver", "sbc", "sbc_ports", "heatsink", "fan", "fan_hub",
+           "speaker_L", "speaker_R", "speaker_L_flange", "speaker_R_flange", "power_button"}
 for p in SC["pieces"]:
     if p["name"] in DRESSED:
         continue
     if p["kind"] == "buy":
         slab(p, PINE, PINE)
     elif p["kind"] == "component":
-        slab(p, M["black"], M["black"])
+        mt = M["black"] if p["color"] == "#555555" else comp_mat(p["color"])
+        slab(p, mt, mt)
     else:
         slab(p, wood_face(p["color"]), EDGE)
 keyboard()
 screen()
 board()
 fan_and_back()
+speakers()
+side_jacks()
 retainer_screws()
 
 # ----------------------------------------------------------------------------
@@ -790,6 +956,12 @@ def back_target():
     return frame("back") @ (Vector(((SC["W"] - 2 * T) / 2, fd["c"][1] - 5, 0)) * S)
 
 
+def spk_center():
+    p = PIECES["speaker_L"]
+    x0, y0, x1, y1 = p["bounds"]
+    return frame("speaker_L") @ (Vector(((x0 + x1) / 2 + 30, (y0 + y1) / 2, 0)) * S)
+
+
 VIEWS = [
     # name, azimuth (0 = from the front, + = from the right), elevation, target, distance, lens, hide, explode
     ("hero_front", -32, 16, None, 1.0, 55, (), 0),
@@ -797,6 +969,7 @@ VIEWS = [
     ("side_cutaway", -90, 8, None, 1.0, 55, ("side_L",), 0),
     ("exploded", -38, 24, None, 1.45, 50, (), 60),
     ("top_keyboard", -12, 52, kb_center, 0.42, 60, (), 0),
+    ("speaker_closeup", -28, 30, spk_center, 0.2, 70, (), 0),
 ]
 
 
@@ -829,7 +1002,7 @@ for name, az, el, tgt, dist, lens, hide, ex in VIEWS:
     dirv = Vector((math.cos(e) * math.sin(a), -math.cos(e) * math.cos(a), math.sin(e)))
     cam.location = target + dirv * dd
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
-    cam_d.dof.use_dof = name in ("hero_back", "top_keyboard")
+    cam_d.dof.use_dof = name in ("hero_back", "top_keyboard", "speaker_closeup")
     cam_d.dof.focus_distance = dd
     cam_d.dof.aperture_fstop = 4.0
     rig.rotation_euler = (0, 0, a)

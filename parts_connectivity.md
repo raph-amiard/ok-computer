@@ -30,7 +30,7 @@ The screen, keyboard and sound card get their power through USB.
 ## Sound layout
 
 ```
-sound card ── plug + bare wires ──► audio board (on the base, behind the front panel):
+sound card ── plug + bare wires ──► audio board (on the base, against the left wall):
                                       cut-off jack ── headphones
                                         │ switch contacts (closed when nothing is plugged in)
                                         └──► amplifier (5 V) ──► 2 speakers
@@ -45,7 +45,7 @@ Check the FS352's pinout on arrival (which pins are the switch contacts) before 
 | # | Part | Product | € |
 |---|---|---|---|
 | 1 | 12 V brick | [ledmo 12 V 5 A 60 W](https://www.amazon.fr/dp/B07PGLXK4X) (4.4★, 6.3k). 5.5 x 2.1 mm plug, EU wall plug, 1.1 m cable, 2-year warranty. Pick the 5 A version. | 14.98 |
-| 2 | Panel USB ports | [Cablecc dual stacked USB 3.0 panel extension, 50 cm](https://www.amazon.fr/dp/B098NNN6GB) (4.3★, 18). 2 ports in one cut-out. | 7.99 |
+| 2 | Panel USB ports | [Cablecc dual stacked USB 3.0 panel extension, 50 cm](https://www.amazon.fr/dp/B098NNN6GB) (4.3★, 18). 2 ports in one cut-out, in the right side wall (mouse side). | 7.99 |
 | 3 | Ethernet | [SIENOC RJ45 male to female, panel mount with screws, 0.3 m](https://www.amazon.fr/dp/B01EF000NM) (4.4★, 168) | 6.99 |
 | 4 | Sound card | [UGREEN USB to 3.5 mm](https://www.amazon.fr/dp/B08Y8CZB2S) (4.6★, 3.5k). Works on Linux without drivers. (Gotronic's two USB sound cards are discontinued.) | 10.99 |
 
@@ -53,7 +53,7 @@ Check the FS352's pinout on arrival (which pins are the switch contacts) before 
 
 | # | Part | Product | Qty | € |
 |---|---|---|---|---|
-| 15 | Speakers | [Dayton Audio CE32A-8, 1¼" mini speaker](https://www.soundimports.eu/en/dayton-audio-ce32a-8.html). 8 Ω, 2 W RMS, 240 Hz-20 kHz, 77.9 dB. 32 mm round, 14.5 mm deep. They go in the face, left and right of the screen, glued behind a round grille of holes. The page showed "backorder" on 13 Nov. | 2 | 12.90 |
+| 15 | Speakers | [Dayton Audio CE32A-8, 1¼" mini speaker](https://www.soundimports.eu/en/dayton-audio-ce32a-8.html). 8 Ω, 2 W RMS, 240 Hz-20 kHz, 77.9 dB. 32 mm round, 14.5 mm deep. They go in the face, left and right of the screen, surface mounted: dropped into a 31.5 mm cut-out from the front, cone open, glued from behind. The page showed "backorder" on 13 Nov. | 2 | 12.90 |
 
 ## Gotronic: 31.75 €
 
@@ -64,13 +64,13 @@ Check the FS352's pinout on arrival (which pins are the switch contacts) before 
 | 7 | XU4 power plug | [DC male plug to screw terminal](https://www.gotronic.fr/art-fiche-alim-male-a-bornier-49718.htm) (49365). No soldering. | 1 | 1.90 |
 | 8 | Wire, red | [FC75R 0.75 mm² flexible](https://www.gotronic.fr/art-fil-de-cablage-fc75r-15206.htm) (48449), sold by the metre | 2 m | 1.10 |
 | 9 | Wire, black | [FC75N 0.75 mm² flexible](https://www.gotronic.fr/art-fil-de-cablage-fc75n-15203.htm) (48448), sold by the metre | 2 m | 1.10 |
-| 10 | Power button | [R1381B momentary push button](https://www.gotronic.fr/art-bouton-poussoir-r1381b-33055.htm) (07098). Small: **5 mm hole**, 7 mm cap. Wired in parallel with the XU4's onboard button (**check the pads**). | 1 | 1.50 |
+| 10 | Power button | [R1381B momentary push button](https://www.gotronic.fr/art-bouton-poussoir-r1381b-33055.htm) (07098). Small: **5 mm hole**, 7 mm cap. In the left side wall. Wired in parallel with the XU4's onboard button (**check the pads**). | 1 | 1.50 |
 | 11 | Spacers | [10 plain 3 mm plastic spacers](https://www.gotronic.fr/art-10-entretoises-lisses-3mm-135.htm) (11550), 3 mm long. 4 go under the audio board. | 1 | 0.50 |
 | 12 | Screws | [10 M3 screws + nylon nuts](https://www.gotronic.fr/art-jeu-de-10-vis-ecrous-nylon-19237.htm) (11585). 4 for the audio board, 2 for the RJ45, 2 for the dual USB. | 1 | 2.40 |
 | 13 | Cable ties | [100 black ties 2.5 x 100 mm](https://www.gotronic.fr/art-100-colliers-noirs-tf98b-23186.htm) (11845). Through the slot pairs in the base: they hold the converter and the hub. | 1 | 1.30 |
 | 14 | Amplifier | [Velleman WPI411, PAM8403 2 x 3 W, 5 V](https://www.gotronic.fr/art-amplificateur-stereo-2-x-3-w-wpi411-31215.htm) (36615). Solder pads. | 1 | 6.60 |
 | 16 | Headphone jack with cut-off | [FS352 3.5 mm stereo jack with cut-off contacts](https://www.gotronic.fr/art-embase-femelle-fs352-4816.htm) (08463). Mounted on a circuit board: plugging in headphones mutes the speakers. | 1 | 0.60 |
-| 17 | Audio board | [BCS050 perfboard 50 x 100 mm, round pads, 2.54 mm pitch](https://www.gotronic.fr/art-plaque-d-essais-bcs050-6931.htm) (12470). Cut it to 50 x 40 mm and put the jack and the amplifier on it. It sits on the base on 4 spacers, screwed from below, with the jack's front against the inside of the front panel, behind the headphone hole. | 1 | 1.40 |
+| 17 | Audio board | [BCS050 perfboard 50 x 100 mm, round pads, 2.54 mm pitch](https://www.gotronic.fr/art-plaque-d-essais-bcs050-6931.htm) (12470). Cut it to 50 x 40 mm and put the jack and the amplifier on it. It sits on the base on 4 spacers, screwed from below, with the jack's front against the inside of the left side wall, behind the headphone hole. | 1 | 1.40 |
 | 18 | Sound card cable | [3.5 mm stereo plug to 3 bare wires, 50 cm](https://www.gotronic.fr/art-cordon-jack-vers-fils-denudes-sterf-37803.htm) (37803). From the sound card to the audio board, no cable to cut. | 1 | 0.95 |
 
 ## Totals

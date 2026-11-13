@@ -7,16 +7,17 @@ Material: 6.0 mm plywood. Outside size: **329 W x 287 D x 245 H mm**. Sheets: 3 
 | base | 1 | 317.0 x 280.8 | Bottom. SBC tray screws through it from below. |
 | back | 1 | 317.0 x 228.0 | Removable: screwed to the battens. DC jack, RJ45, fan grille. |
 | top | 1 | 317.0 x 90.0 | Roof, from the screen face to the back. Covers the back panel's top edge. |
-| face | 1 | 317.0 x 175.9 | Screen bezel with the display window. |
+| face | 1 | 317.0 x 175.9 | Screen bezel with the display window and the 2 speaker cut-outs. |
 | deck_front | 1 | 317.0 x 22.0 | Deck strip in front of the keyboard. |
 | deck_back | 1 | 317.0 x 32.0 | Deck strip between keyboard and screen (cable notch). |
-| front | 1 | 317.0 x 44.0 | Low front panel under the deck. USB, headphones, power button, speaker grilles. |
+| front | 1 | 317.0 x 44.0 | Low front panel under the deck (plain: the jacks are on the sides). |
 | kb_shelf | 1 | 317.0 x 88.0 | Keyboard rests on it. |
 | screen_frame | 2 | 247.0 x 166.0 | Glued behind the face, 2 layers form the screen pocket. |
 | screen_retainer | 1 | 247.0 x 166.0 | Screwed onto the pocket frames, clamps the screen. |
 | sbc_tray | 1 | 107.0 x 82.0 | Swappable: re-cut for a new board. Screwed from under the base. |
 | batten | 4 | 15.0 x 225.5 | 2 layers glued to each side wall; back panel screws in. |
-| side | 2 | 286.8 x 244.7 | Side profile, 2 identical (flip one). |
+| side_L | 1 | 286.8 x 244.7 | Left side profile, with the headphone and power button holes. |
+| side_R | 1 | 286.8 x 244.7 | Right side profile: same as the left one (mirrored), plus the dual USB cut-out. |
 
 Total: 18 pieces. Joints: **butt**.
 
@@ -30,11 +31,11 @@ Glue one strip on each side wall, in the inside corner of each panel, then glue 
 | face | 2 | 60 |
 | face | 2 | 60 |
 | front | 2 | 20 |
-| kb_shelf | 2 | 64 |
-| base | 2 | 27 |
-| base | 2 | 187 |
+| kb_shelf | 2 | 56 |
+| base | 2 | 26 |
+| base | 2 | 126 |
 
-Total strip length: 0.95 m.
+Total strip length: 0.81 m.
 
 ## Side panel outline
 
@@ -57,7 +58,7 @@ Corner points of the side profile (Y = depth from the front, Z = height), counte
 - 4 x wood screws (3 x 16 mm) back panel -> battens (pre-drill the battens)
 - M3 screws + nuts: 2 for the RJ45 extension, 2 for the dual USB extension, 4 for the audio board (on 3 mm spacers, from under the base)
 - cable ties through the slot pairs in the base: 2 for the 5 V converter, 2 for the USB hub
-- the 2 speakers are glued (hot glue / contact glue) behind their grilles in the front panel
+- the 2 speakers drop into their cut-outs in the face from the front; glue them with a bead of hot glue or silicone around the body, from behind
 - electronics and their panel holes: see ../../parts_connectivity.md
 - 1 x 80 x 80 x 25 mm 5 V fan (e.g. Noctua NF-A8 5V), mounted inside the back panel, blowing OUT; 4 fan screws through the back panel
 - XU4 heatsink 40 x 40 x 25 mm (Hardkernel 'tall blue', the XU4Q one) + thermal paste, replaces the stock fan heatsink
