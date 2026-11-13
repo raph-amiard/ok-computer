@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# Blender autosave backups
+*.blend1
+*.blend@

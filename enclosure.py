@@ -1,0 +1,1115 @@
+#!/usr/bin/env python3
+"""
+Parametric plywood enclosure for a small retro all-in-one computer
+(TRS-80 Model 4 inspired): 10.1" touch screen in a hood, 60% keyboard
+sunk into a sloped front deck, single-board computer inside.
+
+The design is built *flat first*: every piece is a 2D outline (with its
+tabs, slots and holes) plus a placement in 3D. So the cut files and the 3D
+model come from exactly the same geometry.
+
+Run:   python enclosure.py            (writes everything to ./out)
+       python enclosure.py --no-render  (skip OpenSCAD PNG renders)
+
+Coordinates (3D): X = width (left->right), Y = depth (front->back), Z = up.
+The "profile" is the side silhouette in the (Y, Z) plane.
+"""
+import math
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+
+import numpy as np
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import unary_union
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out")
+
+# ----------------------------------------------------------------------------
+# PARAMETERS  (all in mm / degrees).  Items marked MEASURE are estimates.
+# ----------------------------------------------------------------------------
+P = dict(
+    # --- joinery ---
+    # "finger": tabs through notches in the sides (laser / CNC).
+    # "butt":   plain rectangles butted against the sides, held by glued square
+    #           corner strips (hand saw / jigsaw friendly, a bit less rigid).
+    joints="finger",
+    cleat=12.0,        # butt mode: square strip size (buy e.g. 12x12 mm pine)
+
+    # --- material / cutting ---
+    t=6.0,             # plywood thickness (measure your sheet! nominal 6 is often 5.6-6.2)
+    kerf=0.0,          # laser kerf (full cut width). 0 = your laser software compensates
+    fit=0.1,           # extra gap per side in slots/notches (0.05 = tight, 0.15 = loose)
+    tab_len=22.0,      # target finger/tab length along an edge
+    tab_margin=10.0,   # keep tabs this far from panel ends
+
+    # --- overall shape (side profile) ---
+    W=None,                # outside width; None = keyboard width + kb_side_clr + 2 sides (snug)
+    front_h=50.0,          # front panel height
+    deck_len=170.0,        # sloped keyboard deck length
+    deck_slope=6.0,        # deck angle (deg, rising towards the back)
+    face_len=200.0,        # screen face length
+    face_tilt=12.0,        # screen tilt back from vertical (deg)
+    top_len=100.0,         # top (roof) length
+    top_slope=3.0,         # roof slope down towards the back (deg)
+    back_slope_len=45.0,   # chamfer between roof and back
+    back_slope_angle=45.0, # chamfer angle (deg below horizontal)
+
+    # --- keyboard: The G-Lab Keyz Hydrogen (measured) ---
+    # The keyboard sits directly between the two side panels: the case is
+    # exactly as wide as the keyboard + kb_side_clr + 2 x t.
+    kb_w=316.0, kb_d=104.0, kb_h=30.0,   # outer size incl. keycaps
+    kb_keys_h=10.0,        # how much of kb_h is keys (above the keyboard's own case)
+    kb_key_inset=1.0,      # keyboard case top this far below the deck surface (only the keys stick out)
+    kb_side_clr=1.0,       # total left+right play between keyboard and side walls
+    kb_clr=1.0,            # gap in front of / behind the keyboard
+    kb_front_margin=22.0,  # deck strip in front of the keyboard
+    kb_cable_gap=0.0,      # extra open gap behind keyboard (0 = cable goes under the back strip)
+    kb_cable_notch=(0.0, 24.0, 10.0),  # notch in the back deck strip for the cable: (x offset, width, depth)
+    kb_sink=None,          # keyboard bottom below the deck surface (None = kb_h - kb_keys_h + kb_key_inset)
+
+    # --- screen: HAMTYSAN 10.1" 1024x600 ---
+    scr_w=234.0, scr_h=142.0,    # outer size of the screen module (measured)
+    scr_edge_thk=10.0,           # thickness at the edges (where it gets clamped)
+    scr_thk=20.0,                # total thickness incl. driver board bump
+    act_w=222.72, act_h=125.28,  # visible (active) area
+    act_dx=0.0, act_dy=0.0,      # active area offset from module centre (+x right, +y up)
+    win_margin=1.0,              # window bigger than active area by this, per side
+    scr_clr=0.5,                 # gap around screen in its pocket
+    frame_border=12.0,           # width of the pocket frames around the screen
+    retainer_lip=8.0,            # how far the retainer overlaps the screen back
+    scr_offset=0.0,              # move screen up (+) / down (-) on the face
+
+    # --- single-board computer: Odroid XU4 (MEASURE holes!) ---
+    sbc_w=83.0, sbc_d=58.0,      # board size (x along width, y towards back)
+    sbc_h=3.0,                   # PCB + chips (heatsink and ports modelled separately)
+    sbc_port_d=16.0, sbc_port_h=17.0,  # port strip along the back edge (USB3 stack, RJ45, HDMI)
+    # heatsink: Hardkernel 40 x 40 x 25 mm "tall blue" (the XU4Q passive one)
+    hs_w=40.0, hs_d=40.0, hs_h=25.0,
+    hs_dx=0.0, hs_dy=-8.0,       # heatsink centre offset from board centre (MEASURE: over the SoC)
+    hs_z=3.0,                    # heatsink base above PCB bottom (PCB + SoC + paste)
+    # mounting holes, from the board's front-left corner (VERIFY on your board)
+    sbc_holes=[(3.5, 3.5), (79.5, 3.5), (3.5, 54.5), (79.5, 54.5)],
+    sbc_hole_d=3.2,              # M3
+    sbc_x_offset=50.0,           # board centre right of case centre
+    sbc_back_gap=14.0,           # gap between board and back panel (port plugs)
+    standoff_h=6.0,              # standoff height between tray and PCB
+    tray_margin=12.0,
+
+    # --- back panel I/O ---
+    io_hatch_w=100.0, io_hatch_h=36.0,  # opening in the back panel
+    io_border=12.0,                     # I/O plate overlap around the hatch
+    io_cut_w=89.0, io_cut_h=26.0,       # default opening in the swappable I/O plate
+    dc_jack_d=11.0,                     # panel-mount DC jack hole (0 = none)
+    power_btn_d=0.0,                    # panel-mount power button hole (0 = none)
+
+    # --- cooling: 80 mm case fan on the back panel, exhausting ---
+    # Air comes in through the base slots in front of the board, rises through the
+    # heatsink fins and leaves through the fan. No other openings up high, so the fan
+    # can't short-circuit by pulling air in right next to itself.
+    fan_size=80.0, fan_thk=25.0,
+    fan_pitch=71.5,              # screw hole spacing (71.5 for 80 mm fans)
+    fan_screw_d=4.5,             # clearance hole for fan screws
+    fan_gap=4.0,                 # clearance between I/O plate top and fan frame
+    fan_x_offset=None,           # fan centre right of case centre (None = above the board)
+    fan_grille="auto",           # "holes" = hex hole grille, "open" = one round hole + wire guard,
+                                 # "auto" = holes for finger joints, open for butt (hole saw)
+    grille_hole_d=6.0, grille_pitch=8.0,
+    intake_slots=11,             # base slots in front of the board (4 x 40 mm each)
+    bs_vents=False,              # extra slots in the back slope (off: they'd bypass the board)
+    feet_h=10.0,                 # rubber feet height: keeps the base intake off the table
+
+    # --- back panel fixing battens ---
+    batten_w=15.0,
+
+    # --- screws ---
+    screw_clear=3.4, screw_pilot=2.5,
+
+    # --- cut sheet layout ---
+    sheet_w=600.0, sheet_h=400.0, sheet_gap=4.0,
+)
+
+OPENSCAD = r"C:\Program Files\OpenSCAD\openscad.exe"
+
+# ----------------------------------------------------------------------------
+# small geometry helpers
+# ----------------------------------------------------------------------------
+def rad(d):
+    return math.radians(d)
+
+
+def unit(a):
+    return np.array([math.cos(a), math.sin(a)])
+
+
+def rot90(v):
+    return np.array([-v[1], v[0]])
+
+
+def v2(x, y):
+    return np.array([float(x), float(y)])
+
+
+def circle(x, y, d):
+    return Point(x, y).buffer(d / 2, quad_segs=24)
+
+
+def rect_c(cx, cy, w, h):
+    return box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+
+WOOD = "#d9b382"
+WOOD2 = "#c99e6a"
+WOOD3 = "#b8895a"
+
+
+@dataclass
+class Piece:
+    name: str          # instance name
+    part: str          # cut-part id ("" for components)
+    shape: Polygon     # 2D outline in local (u, v)
+    O: np.ndarray      # 3D origin
+    U: np.ndarray      # 3D direction of local u
+    V: np.ndarray      # 3D direction of local v
+    N: np.ndarray      # 3D direction of thickness
+    w0: float          # thickness starts at w0 along N
+    thk: float
+    color: str = WOOD
+    kind: str = "cut"  # "cut" or "component"
+    explode: tuple = (0.0, 0.0, 0.0)
+    note: str = ""
+
+    def to3d(self, u, v, w=0.0):
+        return self.O + u * self.U + v * self.V + (self.w0 + w) * self.N
+
+
+def tab_intervals(a, b, P):
+    """Spread tabs along [a, b] with roughly equal tabs and gaps."""
+    L = b - a
+    m = P["tab_margin"]
+    if L - 2 * m < 12:
+        m = L * 0.2
+    avail = L - 2 * m
+    tl = P["tab_len"]
+    n = max(1, int((avail + tl) / (2 * tl)))
+    if n == 1:
+        w = min(tl, avail)
+        c = (a + b) / 2
+        return [(c - w / 2, c + w / 2)]
+    w = min(tl, avail / (2 * n - 1))
+    step = (avail - w) / (n - 1)
+    return [(a + m + i * step, a + m + i * step + w) for i in range(n)]
+
+
+# ----------------------------------------------------------------------------
+# build the design
+# ----------------------------------------------------------------------------
+def finalize(P):
+    """Fill in derived parameters (in place)."""
+    if P.get("W") is None:
+        P["W"] = P["kb_w"] + P["kb_side_clr"] + 2 * P["t"]
+    if P.get("kb_sink") is None:
+        P["kb_sink"] = P["kb_h"] - P["kb_keys_h"] + P["kb_key_inset"]
+    assert P["joints"] in ("finger", "butt"), "joints must be 'finger' or 'butt'"
+    return P
+
+
+def build(P):
+    finalize(P)
+    t, W, fit = P["t"], P["W"], P["fit"]
+    finger = P["joints"] == "finger"
+    inner = W - 2 * t
+    if inner < P["kb_w"]:
+        raise SystemExit(f"case too narrow for the keyboard ({inner:.1f} < {P['kb_w']:.1f})")
+    pieces = []
+    side_cuts = []
+    cleats = []   # butt mode: (panel name, length)
+    info = {}
+
+    # ---- side profile (counter-clockwise in the Y/Z plane) ----
+    A6 = v2(0, P["front_h"])
+    A5 = A6 + P["deck_len"] * unit(rad(P["deck_slope"]))
+    A4 = A5 + P["face_len"] * v2(math.sin(rad(P["face_tilt"])), math.cos(rad(P["face_tilt"])))
+    A3 = A4 + P["top_len"] * unit(rad(-P["top_slope"]))
+    A2 = A3 + P["back_slope_len"] * unit(rad(-P["back_slope_angle"]))
+    D = A2[0]
+    A1, A0 = v2(D, 0), v2(0, 0)
+    VERT = [A0, A1, A2, A3, A4, A5, A6]
+    NAMES = ["base", "back", "back_slope", "top", "face", "deck", "front"]
+    # Who covers each corner: 'in' = panel arriving at the vertex, 'out' = leaving it
+    OWNER = {0: "in", 1: "in", 2: "out", 3: "out", 4: "in", 5: None, 6: "in"}
+    nE = len(VERT)
+    L = [float(np.linalg.norm(VERT[(i + 1) % nE] - VERT[i])) for i in range(nE)]
+    E = [(VERT[(i + 1) % nE] - VERT[i]) / L[i] for i in range(nE)]
+    s0, s1 = [0.0] * nE, list(L)
+    for j in range(nE):
+        ein, eout = E[(j - 1) % nE], E[j]
+        turn = math.atan2(ein[0] * eout[1] - ein[1] * eout[0], float(ein @ eout))
+        if turn <= 1e-9:
+            continue  # concave/straight corner: both panels run to the vertex
+        d = t / math.sin(turn)
+        if turn < math.pi / 2 - 1e-9:
+            d = min(d, t * math.tan(turn))
+        if OWNER[j] == "in":
+            s0[j] = d
+        else:
+            s1[(j - 1) % nE] = L[(j - 1) % nE] - d
+    profile = Polygon([tuple(p) for p in VERT])
+    info.update(D=D, H=max(p[1] for p in VERT), profile=VERT)
+
+    def span_frame(p2, e):
+        n = rot90(e)
+        return (np.array([t, p2[0], p2[1]]), np.array([1.0, 0, 0]),
+                np.array([0, e[0], e[1]]), np.array([0, n[0], n[1]]))
+
+    SU, SV, SN = np.array([0.0, 1, 0]), np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+
+    def add_span(name, part, p2, e, a, b, w0=0.0, open_edge=True, color=WOOD, tabs=True,
+                 explode=None, note="", cleat=True):
+        O, U, Vv, N = span_frame(p2, e)
+        n = rot90(e)
+        geoms = [box(0, a, inner, b)]
+        if not finger and tabs and cleat:
+            # square corner strips glued in the inside corner, left and right
+            c = P["cleat"]
+            ca, cb = a + c, b - c
+            if cb - ca >= 15:
+                q = Polygon([tuple(p2 + v * e + w * n) for v, w in
+                             ((ca, w0 + t), (cb, w0 + t), (cb, w0 + t + c), (ca, w0 + t + c))])
+                for sd, x0 in (("L", t), ("R", W - t - c)):
+                    pc = Piece(f"cleat_{name}_{sd}", "cleat", q, np.zeros(3), SU, SV, SN, x0, c,
+                               "#e8d39a", "buy", explode=(-0.5 if sd == "L" else 0.5, 0, 0))
+                    pc.meta = dict(panel=name, p2=p2, e=e, n=n, w=(w0 + t, w0 + t + c), v=(ca, cb), side=sd)
+                    pieces.append(pc)
+        if finger and tabs:
+            for ta, tb in tab_intervals(a, b, P):
+                geoms += [box(-t, ta, 0, tb), box(inner, ta, inner + t, tb)]
+                wa = w0 - 2.0 if open_edge else w0 - fit
+                wb = w0 + t + fit
+                va, vb = ta - fit, tb + fit
+                side_cuts.append(Polygon([tuple(p2 + va * e + wa * n), tuple(p2 + vb * e + wa * n),
+                                          tuple(p2 + vb * e + wb * n), tuple(p2 + va * e + wb * n)]))
+        if explode is None:
+            explode = tuple(-N)
+        pc = Piece(name, part, unary_union(geoms), O, U, Vv, N, w0, t, color,
+                   explode=explode, note=note)
+        pieces.append(pc)
+        return pc
+
+    def add_local(name, part, frame_from, shape, w0, thk=None, color=WOOD2, kind="cut",
+                  explode=None, note=""):
+        """Extra piece sharing the frame of another piece (no tabs)."""
+        f = frame_from
+        pc = Piece(name, part, shape, f.O.copy(), f.U.copy(), f.V.copy(), f.N.copy(), w0,
+                   t if thk is None else thk, color, kind, explode=explode or (0, 0, 0), note=note)
+        pieces.append(pc)
+        return pc
+
+    # ---- the seven panels around the profile ----
+    notes = {
+        "base": "Bottom. SBC tray screws through it from below.",
+        "back": "Removable: screwed to the battens. Has the I/O hatch.",
+        "back_slope": "Chamfer between roof and back, ventilation slots.",
+        "top": "Roof. Overhangs the screen face like a brow.",
+        "face": "Screen bezel with the display window.",
+        "deck_front": "Deck strip in front of the keyboard.",
+        "deck_back": "Deck strip between keyboard and screen (cable notch).",
+        "front": "Low front panel under the deck.",
+    }
+    # keyboard well: the deck is two strips, the keyboard sits between the side walls
+    clr = P["kb_clr"]
+    Ld, e5 = L[5], E[5]
+    n5 = rot90(e5)
+    f0 = P["kb_front_margin"]
+    f1 = f0 + P["kb_d"] + 2 * clr + P["kb_cable_gap"]
+    pan = {}
+    for i, nm in enumerate(NAMES):
+        if nm == "deck":
+            pan["deck_front"] = add_span("deck_front", "deck_front", VERT[i], E[i], Ld - f0, s1[i],
+                                         color=WOOD2, note=notes["deck_front"])
+            pan["deck_back"] = add_span("deck_back", "deck_back", VERT[i], E[i], s0[i], Ld - f1,
+                                        color=WOOD2, note=notes["deck_back"])
+            continue
+        pan[nm] = add_span(nm, nm, VERT[i], E[i], s0[i], s1[i], cleat=(nm != "back"),
+                           color=WOOD if nm != "face" else WOOD2, note=notes[nm])
+
+    # ---- keyboard: cable notch + shelf underneath ----
+    nx, nw, nd = P["kb_cable_notch"]
+    if nw > 0 and nd > 0:
+        db = pan["deck_back"]
+        db.shape = db.shape.difference(box(inner / 2 + nx - nw / 2, Ld - f1 - nd, inner / 2 + nx + nw / 2, Ld - f1 + 1))
+    sh_a, sh_b = f0 + clr + 8, f0 + clr + P["kb_d"] - 8
+    add_span("kb_shelf", "kb_shelf", A5 + P["kb_sink"] * n5, e5, Ld - sh_b, Ld - sh_a,
+             open_edge=False, color=WOOD3, explode=(0, 0, -0.4),
+             note="Keyboard rests on it." + (" Sits in closed slots in the sides." if finger else ""))
+    kb_p = A6 - (f0 + clr) * e5 + P["kb_sink"] * n5
+    pieces.append(Piece("keyboard", "", box(0, 0, P["kb_w"], P["kb_d"]),
+                        np.array([W / 2 - P["kb_w"] / 2, kb_p[0], kb_p[1]]), np.array([1.0, 0, 0]),
+                        np.array([0, -e5[0], -e5[1]]), np.array([0, -n5[0], -n5[1]]), 0.0, P["kb_h"],
+                        "#eeeeee", "component", explode=(0, -0.3, 1.0)))
+
+    # ---- screen: window, pocket frames, retainer ----
+    face = pan["face"]
+    sc = (s0[4] + L[4]) / 2 - P["scr_offset"]
+    uc = inner / 2
+    win = rect_c(uc + P["act_dx"], sc - P["act_dy"], P["act_w"] + 2 * P["win_margin"],
+                 P["act_h"] + 2 * P["win_margin"])
+    face.shape = face.shape.difference(win)
+    fb = P["frame_border"]
+    fw, fh = P["scr_w"] + 2 * fb, P["scr_h"] + 2 * fb
+    frame_outer = rect_c(uc, sc, fw, fh)
+    hole_pos = [(uc + sx * (fw / 2 - fb / 2), sc + sy * (fh / 2 - fb / 2)) for sx in (-1, 1) for sy in (-1, 1)]
+    pocket = rect_c(uc, sc, P["scr_w"] + 2 * P["scr_clr"], P["scr_h"] + 2 * P["scr_clr"])
+    n_layers = math.ceil((P["scr_edge_thk"] + 0.3) / t)
+    fr_shape = frame_outer.difference(pocket).difference(unary_union([circle(x, y, P["screw_pilot"]) for x, y in hole_pos]))
+    for k in range(n_layers):
+        add_local(f"screen_frame_{k+1}", "screen_frame", face, fr_shape, t * (1 + k),
+                  explode=tuple(face.N * (0.5 + 0.3 * k)),
+                  note=f"Glued behind the face, {n_layers} layers form the screen pocket.")
+    ret_shape = frame_outer.difference(rect_c(uc, sc, P["scr_w"] - 2 * P["retainer_lip"],
+                                              P["scr_h"] - 2 * P["retainer_lip"]))
+    ret_shape = ret_shape.difference(unary_union([circle(x, y, P["screw_clear"]) for x, y in hole_pos]))
+    add_local("screen_retainer", "screen_retainer", face, ret_shape, t * (1 + n_layers), color=WOOD3,
+              explode=tuple(face.N * 1.6), note="Screwed onto the pocket frames, clamps the screen.")
+    add_local("screen", "", face, rect_c(uc, sc, P["scr_w"], P["scr_h"]), t, P["scr_edge_thk"],
+              "#333333", "component", explode=tuple(face.N * 1.0))
+    bump = rect_c(uc, sc, P["scr_w"] - 2 * P["retainer_lip"] - 4, P["scr_h"] - 2 * P["retainer_lip"] - 4)
+    add_local("screen_driver", "", face, bump, t + P["scr_edge_thk"], P["scr_thk"] - P["scr_edge_thk"],
+              "#3a6b3a", "component", explode=tuple(face.N * 1.0))
+    info.update(n_screen_layers=n_layers, screen_gap=n_layers * t - P["scr_edge_thk"])
+    # dressing data for the Blender renders: (frame piece, local u, v, w)
+    dress = info.setdefault("dress", {})
+    dress["retainer_screws"] = dict(frame="face", w=t * (2 + n_layers), pts=hole_pos)
+    dress["active"] = dict(frame="face", c=(uc + P["act_dx"], sc - P["act_dy"]), w=P["act_w"], h=P["act_h"])
+    dress["kb_cable"] = dict(x=inner / 2 + nx + t)
+
+    # ---- SBC tray on the base ----
+    base = pan["base"]
+    Xc = W / 2 + P["sbc_x_offset"]
+    ucb = Xc - t
+    yb1 = D - t - P["sbc_back_gap"]
+    yb0 = yb1 - P["sbc_d"]
+    bx0 = ucb - P["sbc_w"] / 2
+    tm = P["tray_margin"]
+    tray_r = box(bx0 - tm, yb0 - tm, bx0 + P["sbc_w"] + tm, yb1 + tm)
+    tx0, ty0, tx1, ty1 = tray_r.bounds
+    tray_holes = [(x, y) for x in (tx0 + tm / 2, tx1 - tm / 2) for y in (ty0 + tm / 2, ty1 - tm / 2)]
+    tray_shape = tray_r.difference(unary_union(
+        [circle(bx0 + hx, yb0 + hy, P["sbc_hole_d"]) for hx, hy in P["sbc_holes"]]
+        + [circle(x, y, P["screw_pilot"]) for x, y in tray_holes]))
+    add_local("sbc_tray", "sbc_tray", base, tray_shape, t, color=WOOD3, explode=(0, 0, 0.6),
+              note="Swappable: re-cut for a new board. Screwed from under the base.")
+    base.shape = base.shape.difference(unary_union([circle(x, y, P["screw_clear"]) for x, y in tray_holes]))
+    # intake slots in the base, in front of the tray (kept inside the case walls)
+    ns = P["intake_slots"]
+    vents = [box(ucb + k * 10 - 2, ty0 - 50, ucb + k * 10 + 2, ty0 - 10) for k in np.arange(ns) - (ns - 1) / 2]
+    vents = [v for v in vents if v.bounds[0] > 8 and v.bounds[2] < inner - 8]
+    base.shape = base.shape.difference(unary_union(vents))
+    pcb_z = 2 * t + P["standoff_h"]
+    add_local("sbc", "", base, box(bx0, yb0, bx0 + P["sbc_w"], yb1), pcb_z, P["sbc_h"],
+              "#2f7d32", "component", explode=(0, 0, 0.9))
+    add_local("sbc_ports", "", base, box(bx0, yb1 - P["sbc_port_d"], bx0 + P["sbc_w"], yb1),
+              pcb_z + P["sbc_h"], P["sbc_port_h"] - P["sbc_h"], "#888888", "component", explode=(0, 0, 0.9))
+    hs_c = (ucb + P["hs_dx"], (yb0 + yb1) / 2 + P["hs_dy"])
+    hs = rect_c(hs_c[0], hs_c[1], P["hs_w"], P["hs_d"])
+    add_local("heatsink", "", base, hs, pcb_z + P["hs_z"], P["hs_h"], "#3b6fd1", "component",
+              explode=(0, 0, 1.1))
+    dress["board"] = dict(frame="base", x0=bx0, y0=yb0, y1=yb1, w=P["sbc_w"], z=pcb_z, tray_z=2 * t,
+                          holes=[(bx0 + hx, yb0 + hy) for hx, hy in P["sbc_holes"]], hs_c=hs_c,
+                          hs=(P["hs_w"], P["hs_d"], P["hs_h"]), hs_z=pcb_z + P["hs_z"],
+                          port_d=P["sbc_port_d"], port_h=P["sbc_port_h"], pcb_h=P["sbc_h"],
+                          standoff_h=P["standoff_h"])
+    dress["tray_screws"] = dict(frame="base", w=0.0, pts=tray_holes)
+    dress["feet"] = dict(frame="base", h=P["feet_h"],
+                         pts=[(x, y) for x in (25 - t, inner - 25 + t) for y in (25, D - 25)])
+    info.update(intake_area=len(vents) * 4 * 40, hs_top=pcb_z + P["hs_z"] + P["hs_h"],
+                hs_port_gap=(yb1 - P["sbc_port_d"]) - (hs_c[1] + P["hs_d"] / 2))
+
+    # ---- back panel: I/O hatch, plate, DC jack, battens ----
+    back = pan["back"]
+    hz0 = 2 * t + P["standoff_h"] - 4
+    hatch = box(ucb - P["io_hatch_w"] / 2, hz0, ucb + P["io_hatch_w"] / 2, hz0 + P["io_hatch_h"])
+    hcz = hz0 + P["io_hatch_h"] / 2
+    ib = P["io_border"]
+    plate_r = box(ucb - P["io_hatch_w"] / 2 - ib, hz0 - ib, ucb + P["io_hatch_w"] / 2 + ib, hz0 + P["io_hatch_h"] + ib)
+    px0, py0, px1, py1 = plate_r.bounds
+    plate_holes = [(x, y) for x in (px0 + ib / 2, px1 - ib / 2) for y in (py0 + ib / 2, py1 - ib / 2)]
+    back_holes = [hatch] + [circle(x, y, P["screw_pilot"]) for x, y in plate_holes]
+    if P["dc_jack_d"] > 0:
+        back_holes.append(circle(px0 - 22, hcz, P["dc_jack_d"]))
+    if P["power_btn_d"] > 0:
+        back_holes.append(circle(px0 - 52, hcz, P["power_btn_d"]))
+    plate_shape = plate_r.difference(unary_union(
+        [rect_c(ucb, hcz, P["io_cut_w"], P["io_cut_h"])] + [circle(x, y, P["screw_clear"]) for x, y in plate_holes]))
+    add_local("io_plate", "io_plate", back, plate_shape, -t, color=WOOD3, explode=(0, 1.6, 0),
+              note="Swappable I/O plate, cut its opening to match your board's ports.")
+    # battens: vertical strips glued to the side walls, back panel screws into them
+    bw = P["batten_w"]
+    bz0 = t + 0.5
+    bz1 = s1[1] - 1.0
+    bs_strip = Polygon([tuple(VERT[2] + s * E[2] + w * rot90(E[2])) for s, w in
+                        ((s0[2], 0), (s1[2], 0), (s1[2], t), (s0[2], t))])
+    while box(D - t - bw, bz0, D - t, bz1).intersection(bs_strip).area > 0 or \
+            box(D - t - bw, bz0, D - t, bz1).intersection(
+                Polygon([tuple(VERT[3] + s * E[3] + w * rot90(E[3])) for s, w in
+                         ((s0[3], 0), (s1[3], 0), (s1[3], t), (s0[3], t))])).area > 0:
+        bz1 -= 1.0
+    bz1 -= 1.0
+    batten = box(D - t - bw, bz0, D - t, bz1)
+    side_O = np.array([0.0, 0, 0])
+    SU, SV, SN = np.array([0.0, 1, 0]), np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+    for side, w0s, ex in (("L", (t, 2 * t), (-0.3, 0.6, 0)), ("R", (W - 2 * t, W - 3 * t), (0.3, 0.6, 0))):
+        for k, w0 in enumerate(w0s):
+            pieces.append(Piece(f"batten_{side}{k+1}", "batten", batten, side_O, SU, SV, SN, w0, t, WOOD3,
+                                explode=ex, note="2 layers glued to each side wall; back panel screws in."))
+    bv = [bz0 + 0.2 * (bz1 - bz0), bz0 + 0.8 * (bz1 - bz0)]
+    back_holes += [circle(u, v, P["screw_clear"]) for u in (t, inner - t) for v in bv]
+
+    # ---- 80 mm exhaust fan, inside the back panel, right above the I/O plate ----
+    fs, fp = P["fan_size"], P["fan_pitch"]
+    fxo = P["sbc_x_offset"] if P["fan_x_offset"] is None else P["fan_x_offset"]
+    fu = inner / 2 + fxo
+    fu = min(max(fu, 2 * t + 2 + fs / 2), inner - 2 * t - 2 - fs / 2)   # stay clear of the battens
+    fv = py1 + P["fan_gap"] + fs / 2
+    grille = P["fan_grille"]
+    if grille == "auto":
+        grille = "holes" if finger else "open"
+    r_in = fs / 2 - 3
+    if grille == "holes":
+        g, hd = P["grille_pitch"], P["grille_hole_d"]
+        for j in range(-12, 13):
+            for i in range(-12, 13):
+                x, y = (i + 0.5 * (j % 2)) * g, j * g * math.sqrt(3) / 2
+                if math.hypot(x, y) + hd / 2 <= r_in and math.hypot(x, y) > 12:
+                    back_holes.append(circle(fu + x, fv + y, hd))
+    else:
+        back_holes.append(circle(fu, fv, fs - 4))
+    fan_holes = [(fu + sx * fp / 2, fv + sy * fp / 2) for sx in (-1, 1) for sy in (-1, 1)]
+    back_holes += [circle(x, y, P["fan_screw_d"]) for x, y in fan_holes]
+    fan_shape = rect_c(fu, fv, fs, fs).difference(circle(fu, fv, fs - 4))
+    add_local("fan", "", back, fan_shape, t, P["fan_thk"], "#222222", "component", explode=(0, -0.8, 0))
+    add_local("fan_hub", "", back, circle(fu, fv, 30), t, P["fan_thk"], "#444444", "component",
+              explode=(0, -0.8, 0))
+    info.update(fan_grille=grille, fan_c=(fu + t, fv), fan_bottom=fv - fs / 2)
+    dress["io"] = dict(frame="back", c=(ucb, hcz), cut=(P["io_cut_w"], P["io_cut_h"]), plate_w=-t,
+                       plate_screws=plate_holes,
+                       dc=(px0 - 22, hcz) if P["dc_jack_d"] > 0 else None, dc_d=P["dc_jack_d"],
+                       btn=(px0 - 52, hcz) if P["power_btn_d"] > 0 else None, btn_d=P["power_btn_d"])
+    dress["back_screws"] = dict(frame="back", w=-0.0, pts=[(u, v) for u in (t, inner - t) for v in bv])
+    dress["fan"] = dict(frame="back", c=(fu, fv), size=fs, thk=P["fan_thk"], w=t, screws=fan_holes,
+                        grille=grille)
+    back.shape = back.shape.difference(unary_union(back_holes))
+
+    # ---- vents in the back slope ----
+    bsl = pan["back_slope"]
+    vc = (s0[2] + s1[2]) / 2
+    if P["bs_vents"]:
+        slots = [rect_c(u, vc, 40, 5) for u in np.arange(45, inner - 44, 52)]
+        bsl.shape = bsl.shape.difference(unary_union(slots))
+
+    # ---- butt mode: shorten corner strips so they don't hit battens / each other ----
+    if not finger:
+        def strip(m, a, b):
+            (wa, wb), p2, e, n = m["w"], m["p2"], m["e"], m["n"]
+            return Polygon([tuple(p2 + v * e + w * n) for v, w in ((a, wa), (b, wa), (b, wb), (a, wb))])
+        fixed = [pc for pc in pieces if pc.part == "batten"]
+        cl = sorted([pc for pc in pieces if pc.part == "cleat"], key=lambda pc: pc.meta["panel"] == "base")
+        for pc in cl:
+            m = pc.meta
+            a, b = m["v"]
+            blocked = []
+            for o in fixed:
+                if (o.w0 < W / 2) != (pc.w0 < W / 2):
+                    continue
+                hit = pc.shape.intersection(o.shape.buffer(1.0))
+                if hit.area > 1e-6:
+                    proj = [float((np.array(xy) - m["p2"]) @ m["e"]) for xy in hit.exterior.coords] \
+                        if hit.geom_type == "Polygon" else \
+                        [float((np.array(xy) - m["p2"]) @ m["e"]) for g in hit.geoms for xy in g.exterior.coords]
+                    blocked.append((min(proj), max(proj)))
+            free, cur = [], a
+            for lo, hi in sorted(blocked):
+                if lo > cur:
+                    free.append((cur, lo))
+                cur = max(cur, hi)
+            if cur < b:
+                free.append((cur, b))
+            fa, fb = max(free, key=lambda iv: iv[1] - iv[0]) if free else (a, a)
+            if fb - fa < 15:
+                pieces.remove(pc)
+                continue
+            pc.shape = strip(m, fa, fb)
+            fixed.append(pc)
+            if m["side"] == "L":
+                cleats.append((m["panel"], fb - fa))
+
+    # ---- side panels ----
+    side_shape = profile.difference(unary_union(side_cuts))
+    for nm, x0, ex in (("side_L", 0.0, (-1, 0, 0)), ("side_R", W - t, (1, 0, 0))):
+        pieces.append(Piece(nm, "side", side_shape, np.array([x0, 0, 0]), SU, SV, SN, 0.0, t, WOOD,
+                            explode=ex, note="Side profile, 2 identical (flip one)."))
+
+    info.update(s0=s0, s1=s1, L=L, E=E, NAMES=NAMES, cleats=cleats)
+    return pieces, info
+
+
+# ----------------------------------------------------------------------------
+# interference check: slice the model at many X positions
+# ----------------------------------------------------------------------------
+def section(pc, X):
+    O = pc.O + pc.w0 * pc.N
+    if abs(pc.N[0]) > 0.99:  # piece lies in a Y/Z plane (side, batten)
+        lo, hi = sorted((O[0], O[0] + pc.thk * pc.N[0]))
+        if not (lo < X < hi):
+            return None
+        return affinity.affine_transform(pc.shape, [pc.U[1], pc.V[1], pc.U[2], pc.V[2], O[1], O[2]])
+    u = (X - O[0]) / pc.U[0]
+    inter = pc.shape.intersection(LineString([(u, -1e5), (u, 1e5)]))
+    if inter.is_empty:
+        return None
+    segs = getattr(inter, "geoms", [inter])
+    polys = []
+    for s in segs:
+        if s.length < 1e-9:
+            continue
+        ys = [c[1] for c in s.coords]
+        va, vb = min(ys), max(ys)
+        Vyz, Nyz, Oyz = pc.V[1:], pc.N[1:], O[1:]
+        quad = [Oyz + va * Vyz, Oyz + vb * Vyz, Oyz + vb * Vyz + pc.thk * Nyz, Oyz + va * Vyz + pc.thk * Nyz]
+        polys.append(Polygon([tuple(q) for q in quad]))
+    return unary_union(polys) if polys else None
+
+
+def aabb(pc):
+    minx, miny, maxx, maxy = pc.shape.bounds
+    pts = [pc.to3d(u, v, w) for u in (minx, maxx) for v in (miny, maxy) for w in (0, pc.thk)]
+    a = np.array(pts)
+    return a.min(0), a.max(0)
+
+
+def check(pieces, W, step=1.0):
+    boxes = [aabb(p) for p in pieces]
+    xs = np.arange(step / 4, W, step)
+    cache = {}
+
+    def sec(i, X):
+        k = (i, X)
+        if k not in cache:
+            cache[k] = section(pieces[i], X)
+        return cache[k]
+
+    problems = []
+    for i in range(len(pieces)):
+        for j in range(i + 1, len(pieces)):
+            (a0, a1), (b0, b1) = boxes[i], boxes[j]
+            if np.any(a1 < b0 - 0.01) or np.any(b1 < a0 - 0.01):
+                continue
+            worst = (0, None)
+            for X in xs:
+                if X < max(a0[0], b0[0]) - 1 or X > min(a1[0], b1[0]) + 1:
+                    continue
+                si, sj = sec(i, X), sec(j, X)
+                if si is None or sj is None:
+                    continue
+                ar = si.intersection(sj).area
+                if ar > worst[0]:
+                    worst = (ar, X)
+            if worst[0] > 0.05:
+                problems.append((pieces[i].name, pieces[j].name, worst[0], worst[1]))
+    return problems
+
+
+# ----------------------------------------------------------------------------
+# exports
+# ----------------------------------------------------------------------------
+def rings(g):
+    polys = getattr(g, "geoms", [g])
+    for p in polys:
+        yield list(p.exterior.coords)
+        for r in p.interiors:
+            yield list(r.coords)
+
+
+def cut_parts(pieces, P):
+    parts = {}
+    for pc in pieces:
+        if pc.kind != "cut":
+            continue
+        if pc.part in parts:
+            ref = parts[pc.part]
+            assert abs(ref["shape"].area - pc.shape.area) < 1e-3, f"part {pc.part} instances differ"
+            ref["qty"] += 1
+        else:
+            g = pc.shape
+            minx, miny, _, _ = g.bounds
+            g = affinity.translate(g, -minx, -miny)
+            parts[pc.part] = dict(shape=g, qty=1, note=pc.note)
+    for d in parts.values():
+        g = d["shape"]
+        if P["kerf"] > 0:
+            g = g.buffer(P["kerf"] / 2, join_style="mitre")
+        d["cut"] = g.simplify(0.01)
+    return parts
+
+
+def pack(parts, P, step=3.0):
+    """Bottom-left nesting on real outlines (small parts can land inside big cut-outs)."""
+    from shapely.prepared import prep
+    SW, SH, gap = P["sheet_w"], P["sheet_h"], P["sheet_gap"]
+    items = []
+    for name, d in parts.items():
+        variants = []
+        for ang in (0, 90):
+            g = affinity.rotate(d["cut"], ang, origin=(0, 0))
+            minx, miny, maxx, maxy = g.bounds
+            g = affinity.translate(g, -minx, -miny)
+            variants.append((g, maxx - minx, maxy - miny))
+        if not any(w <= SW - 2 * gap and h <= SH - 2 * gap for _, w, h in variants):
+            raise SystemExit(f"part {name} does not fit the {SW:.0f}x{SH:.0f} sheet")
+        for k in range(d["qty"]):
+            label = name if d["qty"] == 1 else f"{name} {k+1}/{d['qty']}"
+            items.append((label, variants, d["cut"].area))
+    items.sort(key=lambda it: -max(w * h for _, w, h in it[1]))
+
+    def find(sheet, variants):
+        occ = prep(sheet["occ"]) if sheet["occ"] is not None else None
+        best = None
+        for g, w, h in variants:
+            if w > SW - 2 * gap or h > SH - 2 * gap:
+                continue
+            for y in np.arange(gap, SH - gap - h + 1e-6, step):
+                if best and y + h >= best[0]:
+                    break
+                hit = None
+                for x in np.arange(gap, SW - gap - w + 1e-6, step):
+                    c = affinity.translate(g, x, y)
+                    if occ is None or not occ.intersects(c):
+                        hit = c
+                        break
+                if hit is not None:
+                    key = (y + h, x)
+                    if best is None or key < best[:2]:
+                        best = (y + h, x, hit)
+                    break
+        return best
+
+    sheets = []
+    for label, variants, _ in items:
+        for s in sheets:
+            b = find(s, variants)
+            if b:
+                break
+        else:
+            s = dict(items=[], occ=None)
+            sheets.append(s)
+            b = find(s, variants)
+        g = b[2]
+        s["items"].append((label, g))
+        grown = g.buffer(gap, join_style="mitre")
+        s["occ"] = grown if s["occ"] is None else s["occ"].union(grown)
+    return sheets
+
+
+def write_svg(path, items, SW, SH, labels=True):
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{SW}mm" height="{SH}mm" viewBox="0 0 {SW} {SH}">',
+           f'<g id="CUT" fill="none" stroke="#ff0000" stroke-width="0.1">']
+    for label, g in items:
+        for r in rings(g):
+            d = "M " + " L ".join(f"{x:.3f},{SH - y:.3f}" for x, y in r[:-1]) + " Z"
+            out.append(f'<path d="{d}"/>')
+    out.append("</g>")
+    if labels:
+        out.append('<g id="LABEL" fill="#0000ff" font-family="sans-serif" font-size="6">')
+        for label, g in items:
+            p = g.representative_point() if not g.centroid.within(g) else g.centroid
+            out.append(f'<text x="{p.x:.2f}" y="{SH - p.y:.2f}" text-anchor="middle">{label}</text>')
+        out.append("</g>")
+    out.append("</svg>")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
+def write_dxf(path, items, labels=True):
+    import ezdxf
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 4  # mm
+    doc.layers.add("CUT", color=1)
+    doc.layers.add("LABEL", color=5)
+    msp = doc.modelspace()
+    for label, g in items:
+        for r in rings(g):
+            msp.add_lwpolyline([(x, y) for x, y in r[:-1]], close=True, dxfattribs={"layer": "CUT"})
+        if labels:
+            p = g.representative_point() if not g.centroid.within(g) else g.centroid
+            msp.add_text(label, height=5, dxfattribs={"layer": "LABEL"}).set_placement(
+                (p.x, p.y), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    doc.saveas(path)
+
+
+def write_scad(path, pieces, info, P):
+    W, D, H = P["W"], info["D"], info["H"]
+    centre = np.array([W / 2, D / 2, H / 2])
+    L = ["// GENERATED by enclosure.py -- edit the Python parameters, not this file.",
+         "// Toggle these in the OpenSCAD Customizer (Window > Customizer).",
+         "explode = 0;            // [0:5:150] explode distance (mm)",
+         "show_components = true; // screen, keyboard, board (ghosts)",
+         "show_left_side = true;  // hide to look inside",
+         "show_right_side = true;",
+         "show_top = true;        // roof + back slope",
+         "",
+         "module slab(M, w0, h, pts, paths) {",
+         "  multmatrix(M) translate([0, 0, w0]) linear_extrude(height = h) polygon(points = pts, paths = paths);",
+         "}", ""]
+    for pc in pieces:
+        pts, paths = [], []
+        for r in rings(pc.shape):
+            idx0 = len(pts)
+            pts += [(round(x, 3), round(y, 3)) for x, y in r[:-1]]
+            paths.append(list(range(idx0, len(pts))))
+        M = [[pc.U[k], pc.V[k], pc.N[k], pc.O[k]] for k in range(3)] + [[0, 0, 0, 1]]
+        Ms = "[" + ",".join("[" + ",".join(f"{x:.6f}" for x in row) + "]" for row in M) + "]"
+        ex = np.array(pc.explode, dtype=float)
+        cond = "true"
+        if pc.kind == "component":
+            cond = "show_components"
+        elif pc.name == "side_L":
+            cond = "show_left_side"
+        elif pc.name == "side_R":
+            cond = "show_right_side"
+        elif pc.name in ("top", "back_slope"):
+            cond = "show_top"
+        alpha = 0.85 if pc.kind == "component" else 1.0
+        L.append(f"// {pc.name}  ({pc.part or 'component'})")
+        L.append(f'if ({cond}) color("{pc.color}", {alpha}) translate(explode * [{ex[0]:.3f},{ex[1]:.3f},{ex[2]:.3f}])')
+        pts_s = "[" + ",".join(f"[{x},{y}]" for x, y in pts) + "]"
+        L.append(f"  slab({Ms}, {pc.w0:.4f}, {pc.thk:.4f}, {pts_s}, {paths});")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+
+
+def screen_image():
+    """assets/screen.png if you put one there, else a generated placeholder (1024 x 600)."""
+    adir = os.path.join(HERE, "assets")
+    own = os.path.join(adir, "screen.png")
+    if os.path.exists(own):
+        return own
+    ph = os.path.join(adir, "screen_placeholder.png")
+    if not os.path.exists(ph):
+        from PIL import Image, ImageDraw, ImageFont
+        os.makedirs(adir, exist_ok=True)
+        Wd, Hd = 1024, 600
+        img = Image.new("RGB", (Wd, Hd))
+        d = ImageDraw.Draw(img)
+        for y in range(Hd):
+            k = y / Hd
+            d.line([(0, y), (Wd, y)], fill=(int(20 + 30 * k), int(40 + 50 * k), int(90 + 70 * k)))
+        for x in range(0, Wd, 64):
+            d.line([(x, 0), (x, Hd)], fill=(60, 90, 150))
+        for y in range(0, Hd, 64):
+            d.line([(0, y), (Wd, y)], fill=(60, 90, 150))
+
+        def font(sz):
+            for f in ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+                try:
+                    return ImageFont.truetype(f, sz)
+                except OSError:
+                    pass
+            return ImageFont.load_default()
+        d.text((Wd / 2, Hd / 2 - 40), "OK COMPUTER", font=font(110), fill=(255, 220, 120), anchor="mm")
+        d.text((Wd / 2, Hd / 2 + 60), "put your screenshot in assets/screen.png  (1024 x 600)",
+               font=font(28), fill=(220, 230, 255), anchor="mm")
+        img.save(ph)
+    return ph
+
+
+def write_scene_json(path, pieces, info, P):
+    """Everything the Blender script needs: every piece's outline + 3D frame, plus dressing data."""
+    import json
+
+    def py(x):
+        if isinstance(x, np.ndarray):
+            return [float(v) for v in x]
+        if isinstance(x, (np.floating, np.integer)):
+            return float(x)
+        if isinstance(x, dict):
+            return {k: py(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return [py(v) for v in x]
+        return x
+
+    out = dict(
+        W=P["W"], D=info["D"], H=info["H"], t=P["t"], joints=P["joints"], screen_image=screen_image(),
+        P={k: py(v) for k, v in P.items()},
+        dress=py(info.get("dress", {})),
+        pieces=[dict(name=pc.name, part=pc.part, kind=pc.kind, color=pc.color,
+                     O=py(pc.O), U=py(pc.U), V=py(pc.V), N=py(pc.N), w0=float(pc.w0), thk=float(pc.thk),
+                     explode=py(np.array(pc.explode, dtype=float)), bounds=list(pc.shape.bounds),
+                     rings=[[(round(x, 3), round(y, 3)) for x, y in r[:-1]] for r in rings(pc.shape)])
+                for pc in pieces],
+    )
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+
+
+def find_blender():
+    exe = shutil.which("blender")
+    if exe:
+        return exe
+    root = r"C:\Program Files\Blender Foundation"
+    if os.path.isdir(root):
+        for d in sorted(os.listdir(root), reverse=True):
+            c = os.path.join(root, d, "blender.exe")
+            if os.path.exists(c):
+                return c
+    return None
+
+
+def render_blender(outdir, fast=False):
+    exe = find_blender()
+    if not exe:
+        print("Blender not found, skipping HQ renders")
+        return []
+    cmd = [exe, "-b", "--factory-startup", "-P", os.path.join(HERE, "render_blender.py"), "--", outdir]
+    if fast:
+        cmd.append("--fast")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or "HQ_DONE" not in r.stdout:
+        print("Blender render failed:\n", r.stdout[-3000:], r.stderr[-2000:])
+    return sorted(f for f in os.listdir(outdir) if f.startswith("hq_") and f.endswith(".png"))
+
+
+def render_scad(scad, outdir):
+    if not os.path.exists(OPENSCAD):
+        print("OpenSCAD not found, skipping renders")
+        return []
+    views = [
+        ("front_3q", "70,0,-35", ""),
+        ("back_3q", "65,0,145", ""),
+        ("side_cutaway", "80,0,-80", "-D show_left_side=false"),
+        ("exploded", "65,0,-40", "-D explode=60"),
+        ("inside_top", "40,0,-30", "-D show_top=false -D show_left_side=false"),
+    ]
+    done = []
+    for name, cam, extra in views:
+        png = os.path.join(outdir, f"render_{name}.png")
+        cmd = f'"{OPENSCAD}" -o "{png}" --imgsize=1400,1050 --camera=0,0,0,{cam},0 --viewall --autocenter ' \
+              f'--colorscheme=Tomorrow --projection=p {extra} "{scad}"'
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("render failed:", name, r.stderr[-500:])
+        else:
+            done.append(png)
+    return done
+
+
+def preview_png(pieces, info, sheets, P, outdir):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Polygon as MPoly
+
+    def draw(ax, g, **kw):
+        for i, r in enumerate(rings(g)):
+            ax.add_patch(MPoly(np.array(r), closed=True, **(kw if i == 0 else dict(kw, facecolor="white"))))
+
+    # side sections
+    fig, axes = plt.subplots(1, 2, figsize=(16, 8))
+    for ax, X, title in ((axes[0], P["W"] / 2 + 0.3, "Section at centre (X = W/2)"),
+                         (axes[1], P["t"] / 2, "Section through the left side wall")):
+        for pc in pieces:
+            s = section(pc, X)
+            if s is None or s.is_empty:
+                continue
+            for g in getattr(s, "geoms", [s]):
+                if isinstance(g, Polygon):
+                    ax.add_patch(MPoly(np.array(g.exterior.coords), closed=True,
+                                       facecolor=pc.color, edgecolor="k", lw=0.4,
+                                       alpha=0.5 if pc.kind == "component" else 1))
+                    for r in g.interiors:
+                        ax.add_patch(MPoly(np.array(r.coords), closed=True, facecolor="white", edgecolor="k", lw=0.3))
+        ax.set_xlim(-20, info["D"] + 20)
+        ax.set_ylim(-20, info["H"] + 20)
+        ax.set_aspect("equal")
+        ax.grid(alpha=0.3)
+        ax.set_title(title)
+        ax.set_xlabel("Y depth (mm), front at 0")
+        ax.set_ylabel("Z height (mm)")
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "section_views.png"), dpi=110)
+    plt.close(fig)
+
+    # sheets
+    SW, SH = P["sheet_w"], P["sheet_h"]
+    n = len(sheets)
+    fig, axes = plt.subplots(n, 1, figsize=(12, 8 * n))
+    axes = np.atleast_1d(axes)
+    for k, (ax, s) in enumerate(zip(axes, sheets)):
+        ax.add_patch(MPoly(np.array([(0, 0), (SW, 0), (SW, SH), (0, SH)]), closed=True,
+                           facecolor="#f3e6d0", edgecolor="#999", lw=1))
+        for label, g in s["items"]:
+            draw(ax, g, facecolor=WOOD, edgecolor="#c00", lw=0.6)
+            p = g.representative_point() if not g.centroid.within(g) else g.centroid
+            ax.text(p.x, p.y, label, ha="center", va="center", fontsize=8, color="#003")
+        ax.set_xlim(-10, SW + 10)
+        ax.set_ylim(-10, SH + 10)
+        ax.set_aspect("equal")
+        ax.set_title(f"Sheet {k+1}  ({SW:.0f} x {SH:.0f} mm, t = {P['t']} mm)")
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "sheets_preview.png"), dpi=90)
+    plt.close(fig)
+
+
+def cooling_png(pieces, info, P, outdir):
+    """Side section through the board and the fan, with the air path."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Polygon as MPoly, FancyArrowPatch
+    X = info["fan_c"][0] + 0.3
+    fig, ax = plt.subplots(figsize=(10, 9))
+    hs = None
+    for pc in pieces:
+        s = section(pc, X)
+        if s is None or s.is_empty:
+            continue
+        for g in getattr(s, "geoms", [s]):
+            if isinstance(g, Polygon):
+                ax.add_patch(MPoly(np.array(g.exterior.coords), closed=True, facecolor=pc.color, edgecolor="k",
+                                   lw=0.4, alpha=0.6 if pc.kind == "component" else 1))
+                if pc.name == "heatsink":
+                    hs = g.bounds
+    D, fz = info["D"], info["fan_c"][1]
+    if hs:
+        path = [((hs[0] - 50, -15), (hs[0] - 35, 2)), ((hs[0] - 25, 15), (hs[0] + 15, hs[3] - 8)),
+                ((hs[0] + 30, hs[3] + 4), (D - P["t"] - P["fan_thk"] - 4, fz - 5)), ((D + 3, fz), (D + 35, fz))]
+        for a, b in path:
+            ax.add_patch(FancyArrowPatch(a, b, arrowstyle="-|>", mutation_scale=18, color="tab:red", lw=2))
+    ax.set_xlim(D - 200, D + 45)
+    ax.set_ylim(-20, info["H"] + 10)
+    ax.set_aspect("equal")
+    ax.grid(alpha=0.3)
+    ax.set_xlabel("Y depth (mm)")
+    ax.set_ylabel("Z height (mm)")
+    ax.set_title(f"Section through board and fan (X = {X:.0f}). Red: air path (base slots -> heatsink -> fan)")
+    fig.savefig(os.path.join(outdir, "section_cooling.png"), dpi=100, bbox_inches="tight")
+    plt.close(fig)
+
+
+def write_parts_list(path, parts, sheets, info, problems, P):
+    t, W = P["t"], P["W"]
+    L = [f"# Cut list - retro kid computer enclosure", "",
+         f"Material: {t} mm plywood. Outside size: **{W:.0f} W x {info['D']:.0f} D x {info['H']:.0f} H mm**. "
+         f"Sheets: {len(sheets)} x {P['sheet_w']:.0f} x {P['sheet_h']:.0f} mm.", "",
+         "| Part | Qty | Size (mm) | Notes |", "|---|---|---|---|"]
+    for name, d in parts.items():
+        minx, miny, maxx, maxy = d["shape"].bounds
+        L.append(f"| {name} | {d['qty']} | {maxx - minx:.1f} x {maxy - miny:.1f} | {d['note']} |")
+    total = sum(d["qty"] for d in parts.values())
+    L += ["", f"Total: {total} pieces. Joints: **{P['joints']}**.", ""]
+    if P["joints"] == "butt":
+        c = P["cleat"]
+        L += [f"## Corner strips ({c:.0f} x {c:.0f} mm square, bought)", "",
+              "Glue one strip on each side wall, in the inside corner of each panel, then glue the panel onto it.", "",
+              "| For panel | Qty | Length (mm) |", "|---|---|---|"]
+        for nm, ln in info["cleats"]:
+            L.append(f"| {nm} | 2 | {ln:.0f} |")
+        L.append(f"\nTotal strip length: {2 * sum(ln for _, ln in info['cleats']) / 1000:.2f} m.\n")
+    L += ["## Side panel outline", "",
+          "Corner points of the side profile (Y = depth from the front, Z = height), counter-clockwise, "
+          "for marking out by hand:", "", "| Point | Y (mm) | Z (mm) |", "|---|---|---|"]
+    for k, p in enumerate(info["profile"]):
+        L.append(f"| A{k} | {p[0]:.1f} | {p[1]:.1f} |")
+    L += ["",
+          "## Hardware", "",
+          f"- 4 x M3 screws + 4 x M3 brass standoffs ({P['standoff_h']:.0f} mm) for the board",
+          "- 4 x short wood screws (3 x 10 mm) tray -> base, from below",
+          "- 4 x wood screws (3 x 12 mm) screen retainer -> pocket frames",
+          "- 4 x wood screws (3 x 12 mm) I/O plate -> back panel",
+          "- 4 x wood screws (3 x 16 mm) back panel -> battens (pre-drill the battens)",
+          f"- panel-mount DC jack ({P['dc_jack_d']:.0f} mm hole)" if P["dc_jack_d"] else "",
+          f"- 1 x {P['fan_size']:.0f} x {P['fan_size']:.0f} x {P['fan_thk']:.0f} mm 5 V fan (e.g. Noctua NF-A8 5V), "
+          "mounted inside the back panel, blowing OUT; 4 fan screws through the back panel",
+          "- XU4 heatsink 40 x 40 x 25 mm (Hardkernel 'tall blue', the XU4Q one) + thermal paste, "
+          "replaces the stock fan heatsink",
+          "- a small 2-pin connector on the fan lead, so the back panel can come off",
+          "- wire fan guard (80 mm)" if info["fan_grille"] == "open" else "",
+          f"- wood glue, 4 rubber feet at least {P['feet_h']:.0f} mm tall (the air comes in under the base), "
+          "thin foam tape to take up slack around the screen",
+          "",
+          "## Cooling", "",
+          f"- Air path: {info['intake_area']:.0f} mm2 of intake slots in the base in front of the board -> up through "
+          f"the heatsink fins -> out through the {P['fan_size']:.0f} mm fan in the back panel.",
+          f"- Fan centre {info['fan_c'][1]:.0f} mm above the bottom of the back panel, frame bottom at "
+          f"{info['fan_bottom']:.0f} mm (just above the I/O plate). Heatsink top at {info['hs_top']:.0f} mm.",
+          f"- Grille: {'hex pattern of ' + str(P['grille_hole_d']) + ' mm holes' if info['fan_grille'] == 'holes' else 'one round hole (hole saw) + wire guard'}.",
+          "- The back slope has no vents on purpose: an opening next to the fan would let it pull air in "
+          "from there instead of across the board.",
+          "",
+          "## Fit check (automatic 3D interference test)", ""]
+    if problems:
+        for a, b, ar, X in problems:
+            L.append(f"- **OVERLAP** {a} vs {b}: {ar:.1f} mm2 at X = {X:.1f}")
+    else:
+        L.append("- No overlapping pieces or components found.")
+    L.append(f"- Screen pocket depth {info['n_screen_layers'] * t:.1f} mm for a {P['scr_edge_thk']:.1f} mm screen edge "
+             f"(slack {info['screen_gap']:.1f} mm: shim with foam tape).")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(x for x in L if x is not None) + "\n")
+
+
+def main():
+    do_render = "--no-render" not in sys.argv
+    for a in sys.argv[1:]:
+        if a.startswith("--joints="):
+            P["joints"] = a.split("=", 1)[1]
+    finalize(P)
+    OUT = os.path.join(HERE, "out", P["joints"])
+    os.makedirs(OUT, exist_ok=True)
+    pdir = os.path.join(OUT, "parts")
+    if os.path.isdir(pdir):
+        shutil.rmtree(pdir)
+    os.makedirs(pdir)
+    for f in os.listdir(OUT):
+        if f.startswith("sheet_"):
+            os.remove(os.path.join(OUT, f))
+
+    pieces, info = build(P)
+    problems = check(pieces, P["W"])
+    parts = cut_parts(pieces, P)
+    sheets = pack(parts, P)
+
+    for name, d in parts.items():
+        write_dxf(os.path.join(pdir, f"{name}.dxf"), [(name, d["cut"])], labels=False)
+        write_svg(os.path.join(pdir, f"{name}.svg"), [(name, d["cut"])],
+                  d["cut"].bounds[2] + 1, d["cut"].bounds[3] + 1, labels=False)
+    for k, s in enumerate(sheets):
+        write_svg(os.path.join(OUT, f"sheet_{k+1}.svg"), s["items"], P["sheet_w"], P["sheet_h"])
+        write_dxf(os.path.join(OUT, f"sheet_{k+1}.dxf"), s["items"])
+    write_parts_list(os.path.join(OUT, "parts_list.md"), parts, sheets, info, problems, P)
+    scad = os.path.join(OUT, "assembly.scad")
+    write_scad(scad, pieces, info, P)
+    preview_png(pieces, info, sheets, P, OUT)
+    cooling_png(pieces, info, P, OUT)
+    renders = render_scad(scad, OUT) if do_render else []
+    write_scene_json(os.path.join(OUT, "scene.json"), pieces, info, P)
+    hq = render_blender(OUT, fast="--fast" in sys.argv) if "--blender" in sys.argv else []
+
+    print(f"Size: {P['W']:.0f} W x {info['D']:.0f} D x {info['H']:.0f} H mm")
+    print(f"{sum(d['qty'] for d in parts.values())} pieces, {len(parts)} unique, {len(sheets)} sheet(s)")
+    for name, d in parts.items():
+        b = d["shape"].bounds
+        print(f"  {name:16s} x{d['qty']}  {b[2]-b[0]:6.1f} x {b[3]-b[1]:6.1f}")
+    print("Interference:", "none" if not problems else "")
+    for a, b, ar, X in problems:
+        print(f"  OVERLAP {a} vs {b}: {ar:.2f} mm2 at X={X:.1f}")
+    print("Renders:", len(renders))
+    if "--blender" in sys.argv:
+        print("HQ renders:", ", ".join(hq) if hq else "none")
+
+
+if __name__ == "__main__":
+    main()
