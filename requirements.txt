@@ -1,0 +1,7 @@
+# Python packages for enclosure.py (tested with Python 3.12)
+# pip install -r requirements.txt
+shapely>=2.0      # 2D outlines, joints, holes (tested 2.2.0)
+numpy             # tested 2.5.4
+matplotlib        # layout / section / sheet previews (tested 3.11.2)
+ezdxf             # DXF cut files (tested 1.4.5)
+Pillow            # screen placeholder image (tested 13.0.0)

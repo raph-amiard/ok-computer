@@ -433,7 +433,10 @@ def text(body, size, mtx_local, mat, grp, frame_m):
 
 
 FONT = None
-for fp in (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"):
+for fp in (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf",
+           "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",       # Debian / Ubuntu
+           "/usr/share/fonts/TTF/DejaVuSans.ttf",                   # Arch
+           "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"):    # Fedora
     if os.path.exists(fp):
         FONT = bpy.data.fonts.load(fp)
         break

@@ -160,7 +160,12 @@ P = dict(
     sheet_w=600.0, sheet_h=400.0, sheet_gap=4.0,
 )
 
-OPENSCAD = r"C:\Program Files\OpenSCAD\openscad.exe"
+def find_openscad():
+    exe = shutil.which("openscad")
+    if exe:
+        return exe
+    c = r"C:\Program Files\OpenSCAD\openscad.exe"
+    return c if os.path.exists(c) else None
 
 # ----------------------------------------------------------------------------
 # small geometry helpers
@@ -1018,7 +1023,8 @@ def render_blender(outdir, fast=False):
 
 
 def render_scad(scad, outdir):
-    if not os.path.exists(OPENSCAD):
+    exe = find_openscad()
+    if not exe:
         print("OpenSCAD not found, skipping renders")
         return []
     views = [
@@ -1031,9 +1037,9 @@ def render_scad(scad, outdir):
     done = []
     for name, cam, extra in views:
         png = os.path.join(outdir, f"render_{name}.png")
-        cmd = f'"{OPENSCAD}" -o "{png}" --imgsize=1400,1050 --camera=0,0,0,{cam},0 --viewall --autocenter ' \
-              f'--colorscheme=Tomorrow --projection=p {extra} "{scad}"'
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+        cmd = [exe, "-o", png, "--imgsize=1400,1050", f"--camera=0,0,0,{cam},0", "--viewall", "--autocenter",
+               "--colorscheme=Tomorrow", "--projection=p", *extra.split(), scad]
+        r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print("render failed:", name, r.stderr[-500:])
         else:

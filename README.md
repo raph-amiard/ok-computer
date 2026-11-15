@@ -18,7 +18,25 @@ python enclosure.py --blender             # + high-quality Blender renders (Cycl
 python enclosure.py --blender --fast      # same with EEVEE, quick preview quality
 ```
 
-The Blender renders need Blender installed (found automatically under `C:\Program Files\Blender Foundation`).
+### Dependencies
+
+| Software | Needed for | Tested with |
+|---|---|---|
+| Python 3.10+ | everything | 3.12.10 |
+| Python packages in `requirements.txt` (shapely 2, numpy, matplotlib, ezdxf, Pillow) | the model, cut files, previews | see `requirements.txt` |
+| [OpenSCAD](https://openscad.org) | the quick `render_*.png` renders (skipped if missing) | 2021.01 |
+| [Blender](https://www.blender.org) | the `--blender` HQ renders only (skipped if missing) | 5.3 |
+
+```
+pip install -r requirements.txt
+```
+
+OpenSCAD and Blender are found on the `PATH` (`openscad`, `blender`), or else in their default Windows
+install folders (`C:\Program Files\OpenSCAD`, `C:\Program Files\Blender Foundation`). On Linux, install them
+from your distro or the official builds and make sure they are on the `PATH` (e.g.
+`sudo apt install openscad`). The Blender labels use Segoe UI / Arial on Windows and DejaVu Sans on Linux
+(`fonts-dejavu-core`).
+
 `render_blender.py` reads `scene.json` and rebuilds every wood piece from its exact outline, with birch grain
 and visible plywood edge layers (dark laser-burnt edges in finger mode). It also replaces the component boxes
 with dressed models: a 65 % AZERTY keyboard, the screen showing an image, the XU4 with its ports and heatsink,
