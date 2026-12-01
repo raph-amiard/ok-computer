@@ -1,4 +1,6 @@
-# Retro kid computer: plywood enclosure
+# OK Computer
+
+A retro computer for a kid, in a plywood enclosure.
 
 ![The enclosure, finger-joint version](out/finger/hq_hero_front.png)
 
